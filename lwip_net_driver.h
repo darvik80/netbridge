@@ -213,6 +213,7 @@ private:
     bool         fast_baud_tried_ = false;
     bool         dhcp_started_ = false;
     bool         boot_wifi_sent_ = false;
+    bool         link_was_ready_ = false;
     uint32_t     ready_since_ms_ = 0;
     uint32_t     last_stats_ms_ = 0;
     uint32_t     wifi_retry_at_ms_ = 0;

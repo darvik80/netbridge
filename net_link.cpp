@@ -271,6 +271,10 @@ void NetLink::handle_hello(const uint8_t* p, uint8_t len) noexcept
         rx_outstanding_ = netlink::kRxWindowBytes;
         send_window(rx_outstanding_);
         LOG_INFO("net", "netlink: peer ready (peer-initiated hello)");
+    } else {
+        // A second HELLO under a live link means the peer rebooted faster than
+        // the silence timer and lost its RAM state with it.
+        peer_restarted_ = 1;
     }
 }
 

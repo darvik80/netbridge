@@ -963,6 +963,15 @@ void LwipNetDriver::run()
             }
         }
 
+        if (netlink_.ready() && (!link_was_ready_ || netlink_.take_peer_restart())) {
+            // A fresh handshake means the peer just booted (or rebooted faster
+            // than the silence timer): its RAM credential state is unknown, so
+            // hand it ours again.
+            boot_wifi_sent_ = false;
+            wifi_retry_at_ms_ = now;
+        }
+        link_was_ready_ = netlink_.ready();
+
         if (netlink_.ready() && !boot_wifi_sent_ && wifi_ssid_ && wifi_ssid_[0] != '\0' &&
             static_cast<int32_t>(now - wifi_retry_at_ms_) >= 0) {
             boot_wifi_sent_ = true;

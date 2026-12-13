@@ -125,6 +125,19 @@ public:
     /** @brief 1 when the C3 reports an empty credential store. */
     bool peer_needs_provisioning() const noexcept { return needs_provisioning_ != 0; }
 
+    /**
+     * @brief Consume the "peer restarted under a live link" flag.
+     *
+     * Set when the peer opens a fresh handshake while this side stayed ready,
+     * i.e. its RAM state (including any credentials) is gone.
+     */
+    bool take_peer_restart() noexcept
+    {
+        const bool restarted = peer_restarted_ != 0;
+        peer_restarted_ = 0;
+        return restarted;
+    }
+
     /** @brief Handle the USART3 interrupt from the application IRQ handler. */
     static void uart_isr() noexcept;
 
@@ -223,6 +236,7 @@ private:
     uint32_t               pongs_ = 0;
     uint32_t               peer_version_ = 0;
     uint8_t                needs_provisioning_ = 0;
+    uint8_t                peer_restarted_ = 0;
     uint8_t                peer_mismatch_logged_ = 0;
     uint8_t                baud_next_ = 0;   ///< Ladder index to try first on the next upgrade.
 
