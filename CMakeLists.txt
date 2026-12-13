@@ -3,4 +3,4 @@ cmake_minimum_required(VERSION 3.16)
 set(IDF_TARGET "esp32c3")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(hello_c3_bridge)
+project(appcore_c3_bridge)
