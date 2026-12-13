@@ -215,6 +215,7 @@ private:
     bool         boot_wifi_sent_ = false;
     uint32_t     ready_since_ms_ = 0;
     uint32_t     last_stats_ms_ = 0;
+    uint32_t     wifi_retry_at_ms_ = 0;
     uint32_t     baud_settle_until_ms_ = 0;
     uint32_t     baud_crc_at_settle_ = 0;
     uint32_t     baud_oversize_at_settle_ = 0;

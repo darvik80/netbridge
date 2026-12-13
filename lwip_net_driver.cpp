@@ -23,6 +23,7 @@ LwipNetDriver* g_driver = nullptr;
 constexpr uint32_t kConnectTimeoutMs = 10000u;
 constexpr uint32_t kSendTimeoutMs    = 5000u;
 constexpr uint32_t kStatsPeriodMs    = 5000u;
+constexpr uint32_t kWifiRetryMs      = 5000u;
 // After a baud switch the link must stay clean this long before the tier counts
 // as reliable; any CRC/oversize or link loss in the window drops one tier.
 constexpr uint32_t kBaudSettleMs     = 15000u;
@@ -962,12 +963,18 @@ void LwipNetDriver::run()
             }
         }
 
-        if (netlink_.ready() && !boot_wifi_sent_ && wifi_ssid_ && wifi_ssid_[0] != '\0') {
+        if (netlink_.ready() && !boot_wifi_sent_ && wifi_ssid_ && wifi_ssid_[0] != '\0' &&
+            static_cast<int32_t>(now - wifi_retry_at_ms_) >= 0) {
             boot_wifi_sent_ = true;
             const netlink::Status st = netlink_.wifi_config(wifi_ssid_, wifi_pass_, true);
-            if (st != netlink::Status::Ok) {
+            if (st == netlink::Status::Unsupported) {
+                // Retrying cannot succeed: the peer firmware does not implement
+                // the operation at all, unlike a transient rejection.
+                LOG_WARN("net", "peer does not accept Wi-Fi config, leaving Wi-Fi unprovisioned");
+            } else if (st != netlink::Status::Ok) {
                 LOG_WARN("net", "C3 rejected Wi-Fi config (%u)", static_cast<unsigned>(st));
                 boot_wifi_sent_ = false;
+                wifi_retry_at_ms_ = now + kWifiRetryMs;
             }
         }
 
