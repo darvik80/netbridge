@@ -1,5 +1,6 @@
 #include "bw16_link.h"
 
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
@@ -7,10 +8,12 @@
 
 namespace {
 
+Bw16Link* g_link = nullptr;
+
 uint32_t now_ms() noexcept { return xTaskGetTickCount() * portTICK_PERIOD_MS; }
 
 constexpr uint8_t kFwMajor = 0;
-constexpr uint8_t kFwMinor = 1;
+constexpr uint8_t kFwMinor = 2;
 constexpr uint8_t kFwPatch = 0;
 
 // A few chunks per pass keep the protocol timers running while the STM32
@@ -19,11 +22,26 @@ constexpr int kChunksPerPass = 8;
 
 } // namespace
 
+// Not declared by a public SDK header (only defined in the heap port).
+extern "C" size_t xPortGetMinimumEverFreeHeapSize(void);
+
 bool Bw16Link::init() noexcept
 {
+    g_link = this;
     decoder_.set_handler(&Bw16Link::on_frame, this);
     decoder_.reset();
+
     if (!spi_.init()) return false;
+
+    // configSUPPORT_STATIC_ALLOCATION=0 in this FreeRTOS build: the two pool
+    // index queues are the only heap users and are allocated once at boot.
+    free_q_ = xQueueCreate(kPoolFrames, sizeof(uint8_t));
+    ready_q_ = xQueueCreate(kPoolFrames, sizeof(uint8_t));
+    if (free_q_ == nullptr || ready_q_ == nullptr) return false;
+    for (uint8_t i = 0; i < kPoolFrames; ++i) xQueueSend(free_q_, &i, 0);
+
+    if (!wifi_.init()) return false;
+
     last_rx_ms_ = now_ms();
     return true;
 }
@@ -37,7 +55,9 @@ void Bw16Link::run() noexcept
 {
     for (;;) {
         pump();
+        drain_wifi_rx();
         const uint32_t now = now_ms();
+        poll_wifi(now);
         timers(now);
         vTaskDelay(pdMS_TO_TICKS(2));
     }
@@ -45,6 +65,8 @@ void Bw16Link::run() noexcept
 
 void Bw16Link::pump() noexcept
 {
+    if (!hooked_ && wifi_.stack_ready()) hook_netif();
+
     for (int i = 0; i < kChunksPerPass; ++i) {
         const uint32_t now = now_ms();
         const bool need = spi_.pending() || spi_.ready_line();
@@ -59,6 +81,44 @@ void Bw16Link::pump() noexcept
     }
 }
 
+void Bw16Link::hook_netif() noexcept
+{
+    // The AmebaD stack wires wlan0 to tcpip_input once in its init thread and
+    // never touches it again, so a single hook survives every re-association.
+    xnetif[0].input = &Bw16Link::s_eth_input;
+    hooked_ = true;
+    printf("[bw16] bridged RX on wlan0\n");
+}
+
+void Bw16Link::drain_wifi_rx() noexcept
+{
+    uint8_t idx = 0;
+    while (xQueueReceive(ready_q_, &idx, 0) == pdTRUE) {
+        const PoolSlot& slot = pool_[idx];
+        (void)send_data(slot.data, slot.len);
+        xQueueSend(free_q_, &idx, 0);
+    }
+}
+
+void Bw16Link::poll_wifi(uint32_t now) noexcept
+{
+    if (now - last_wifi_poll_ms_ < kWifiPollMs) return;
+    last_wifi_poll_ms_ = now;
+
+    const Bw16Wifi::Snapshot s = wifi_.snapshot();
+    const bool up = s.state == netlink::WifiState::Connected;
+    if (up != wifi_up_) {
+        wifi_up_ = up;
+        wifi_reason_ = s.last_reason;
+        printf("[bw16] wifi %s\n", up ? "up" : "down");
+    }
+
+    if (ready_ && wifi_reported_ != wifi_up_) {
+        report_wifi(wifi_up_, wifi_reason_);
+        wifi_reported_ = wifi_up_;
+    }
+}
+
 void Bw16Link::timers(uint32_t now) noexcept
 {
     if (ready_) {
@@ -69,14 +129,24 @@ void Bw16Link::timers(uint32_t now) noexcept
         }
         if (now - last_ping_ms_ >= kPingPeriodMs) {
             last_ping_ms_ = now;
+            last_ping_token_ = now;
             uint8_t token[4];
-            netlink::put_u32(token, now);
+            netlink::put_u32(token, last_ping_token_);
             send_frame(netlink::FrameType::Ping, netlink::Chan::Control, 0, 0, token, 4);
         }
         if (now - last_window_ms_ >= kWindowRefreshMs) {
             last_window_ms_ = now;
             rx_allowance_ = netlink::kRxWindowBytes;
             send_window(rx_allowance_);
+        }
+        if (scan_req_id_ != 0) {
+            uint16_t len = 0;
+            const int r = wifi_.take_scan(scan_buf_, sizeof scan_buf_, len);
+            if (r != 0) {
+                reply(scan_req_id_, r > 0 ? netlink::Status::Ok : netlink::Status::Busy,
+                      r > 0 ? scan_buf_ : nullptr, r > 0 ? len : 0u);
+                scan_req_id_ = 0;
+            }
         }
         return;
     }
@@ -100,23 +170,56 @@ void Bw16Link::handle_frame(const netlink::FrameView& f) noexcept
     case netlink::FrameType::HelloAck:
         handle_hello_ack(f.payload, f.len);
         break;
+    case netlink::FrameType::Data:
+        if (f.chan == static_cast<uint8_t>(netlink::Chan::Data)) {
+            handle_bridge_data(f.payload, f.len);
+        }
+        break;
     case netlink::FrameType::Window:
-        if (f.len >= 2) tx_credit_ = netlink::get_u16(f.payload);
-        ++windows_;
+        if (f.len >= 2) {
+            tx_credit_ = netlink::get_u16(f.payload);
+            ++windows_;
+        }
         break;
     case netlink::FrameType::Ping:
         send_pong(f.req_id, f.payload, f.len);
+        break;
+    case netlink::FrameType::Pong:
+        if (f.len >= 4 && netlink::get_u32(f.payload) == last_ping_token_) {
+            rtt_us_ = (now_ms() - last_ping_token_) * 1000u;
+        }
         break;
     case netlink::FrameType::Reset:
         reset_link();
         send_hello();
         break;
+    case netlink::FrameType::Baud:
+        reply(f.req_id, netlink::Status::Unsupported, nullptr, 0);
+        break;
     case netlink::FrameType::Req:
-        if (ready_) reply(f.req_id, netlink::Status::Unsupported);
+        if (ready_) handle_req(f);
         break;
     default:
         break;
     }
+}
+
+void Bw16Link::handle_bridge_data(const uint8_t* p, uint16_t len) noexcept
+{
+    if (len == 0 || len > netlink::kMaxPayload) return;
+
+    ++frames_;
+    rx_bytes_ += len;
+    rx_allowance_ = static_cast<uint16_t>(rx_allowance_ > len ? rx_allowance_ - len : 0u);
+    if (rx_allowance_ <= netlink::kRxWindowBytes / 2u) {
+        rx_allowance_ = netlink::kRxWindowBytes;
+        send_window(rx_allowance_);
+    }
+
+    struct eth_drv_sg sg;
+    sg.buf = reinterpret_cast<unsigned int>(const_cast<uint8_t*>(p));
+    sg.len = len;
+    if (rltk_wlan_send(0, &sg, 1, len) != RTW_SUCCESS) ++wifi_drops_;
 }
 
 void Bw16Link::handle_hello(const uint8_t* p, uint16_t len) noexcept
@@ -134,11 +237,23 @@ void Bw16Link::handle_hello(const uint8_t* p, uint16_t len) noexcept
     ack.fw_minor           = kFwMinor;
     ack.fw_patch           = kFwPatch;
     ack.reset_reason       = 0xFF;
-    ack.needs_provisioning = 0;
+    ack.needs_provisioning = wifi_.configured() ? 0u : 1u;
     send_frame(netlink::FrameType::HelloAck, netlink::Chan::Control, 0, 0,
                reinterpret_cast<const uint8_t*>(&ack), sizeof ack);
 
-    if (!ready_) enter_ready();
+    if (!ready_) {
+        enter_ready();
+    } else {
+        // The STM32 rebooted without tripping the silence timer, so it knows
+        // nothing about the association we already have. Re-announce it on the
+        // next poll and restart the peer-scoped framing state.
+        decoder_.reset();
+        tx_credit_ = netlink::kRxWindowBytes;
+        rx_allowance_ = netlink::kRxWindowBytes;
+        scan_req_id_ = 0;
+        wifi_reported_ = !wifi_up_;
+        printf("[bw16] peer restarted, re-announcing Wi-Fi\n");
+    }
 }
 
 void Bw16Link::handle_hello_ack(const uint8_t* p, uint16_t len) noexcept
@@ -158,8 +273,10 @@ void Bw16Link::enter_ready() noexcept
     tx_credit_ = netlink::kRxWindowBytes;
     rx_allowance_ = netlink::kRxWindowBytes;
     send_window(rx_allowance_);
+    wifi_reported_ = !wifi_up_;
     printf("[bw16] link ready (SPI %lu Hz)\n",
            static_cast<unsigned long>(Bw16Spi::kSckHz));
+    logf(2, "bridge ready (SPI %lu Hz)", static_cast<unsigned long>(Bw16Spi::kSckHz));
 }
 
 void Bw16Link::reset_link() noexcept
@@ -169,7 +286,9 @@ void Bw16Link::reset_link() noexcept
     tx_credit_ = netlink::kRxWindowBytes;
     rx_allowance_ = netlink::kRxWindowBytes;
     decoder_.reset();
+    wifi_reported_ = !wifi_up_;
     last_hello_ms_ = 0;
+    scan_req_id_ = 0;
 }
 
 bool Bw16Link::send_frame(netlink::FrameType type, netlink::Chan chan, uint8_t flags,
@@ -198,6 +317,7 @@ void Bw16Link::send_window(uint16_t bytes) noexcept
 {
     uint8_t p[2];
     netlink::put_u16(p, bytes);
+    ++windows_;
     send_frame(netlink::FrameType::Window, netlink::Chan::Control, 0, 0, p, sizeof p);
 }
 
@@ -206,11 +326,244 @@ void Bw16Link::send_pong(uint16_t req_id, const uint8_t* payload, uint16_t len) 
     send_frame(netlink::FrameType::Pong, netlink::Chan::Control, 0, req_id, payload, len);
 }
 
-void Bw16Link::reply(uint16_t req_id, netlink::Status st) noexcept
+void Bw16Link::reply(uint16_t req_id, netlink::Status st,
+                     const uint8_t* data, uint16_t len) noexcept
 {
-    uint8_t body[1];
-    body[0] = static_cast<uint8_t>(st);
-    send_frame(netlink::FrameType::Resp, netlink::Chan::Control, 0, req_id, body, sizeof body);
+    if (len > netlink::kMaxPayload - 1) len = netlink::kMaxPayload - 1;
+    reply_buf_[0] = static_cast<uint8_t>(st);
+    if (len > 0 && data != nullptr) std::memcpy(reply_buf_ + 1, data, len);
+    send_frame(netlink::FrameType::Resp, netlink::Chan::Control, 0, req_id, reply_buf_,
+               static_cast<uint16_t>(len + 1));
+}
+
+void Bw16Link::logf(uint8_t level, const char* fmt, ...) noexcept
+{
+    if (!ready_ || fmt == nullptr) return;
+    char text[120];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = std::vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    const size_t len = static_cast<size_t>(n) < sizeof text ? static_cast<size_t>(n)
+                                                            : sizeof text - 1u;
+    uint8_t body[1 + sizeof text];
+    body[0] = level;
+    std::memcpy(body + 1, text, len);
+    send_frame(netlink::FrameType::Log, netlink::Chan::Log, 0, 0, body,
+               static_cast<uint16_t>(len + 1u));
+}
+
+void Bw16Link::report_wifi(bool up, uint8_t reason) noexcept
+{
+    uint8_t body[1 + sizeof(netlink::EvtUp)] = {};
+    if (up) {
+        const Bw16Wifi::Snapshot s = wifi_.snapshot();
+        netlink::EvtUp e{};
+        e.rssi    = s.rssi;
+        e.channel = s.channel;
+        std::memcpy(e.bssid, s.bssid, sizeof e.bssid);
+        e.ssid_len = s.ssid_len;
+        std::memcpy(e.ssid, s.ssid, s.ssid_len);
+        std::memcpy(e.sta_mac, xnetif[0].hwaddr, sizeof e.sta_mac);
+        body[0] = static_cast<uint8_t>(netlink::Evt::Up);
+        std::memcpy(body + 1, &e, sizeof e);
+        send_frame(netlink::FrameType::Evt, netlink::Chan::Control, 0, 0, body,
+                   static_cast<uint16_t>(1 + sizeof e));
+    } else {
+        body[0] = static_cast<uint8_t>(netlink::Evt::Down);
+        body[1] = reason;
+        send_frame(netlink::FrameType::Evt, netlink::Chan::Control, 0, 0, body, 2);
+    }
+}
+
+bool Bw16Link::wait_tx_credit(uint16_t bytes) noexcept
+{
+    const uint32_t start = now_ms();
+    while (tx_credit_ < bytes) {
+        if (!ready_) return false;
+        pump();
+        if (now_ms() - start >= 500u) return false;
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    return true;
+}
+
+bool Bw16Link::send_data(const uint8_t* data, uint16_t len) noexcept
+{
+    if (!ready_ || data == nullptr || len == 0 || len > netlink::kMaxPayload) return false;
+    if (!wait_tx_credit(len)) return false;
+    tx_credit_ = static_cast<uint16_t>(tx_credit_ - len);
+    tx_bytes_ += len;
+    return send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, 0, data, len);
+}
+
+void Bw16Link::handle_req(const netlink::FrameView& f) noexcept
+{
+    if (f.len < 1) {
+        reply(f.req_id, netlink::Status::Invalid, nullptr, 0);
+        return;
+    }
+    const auto op = static_cast<netlink::CtrlOp>(f.payload[0]);
+    const uint8_t* body = f.payload + 1;
+    const uint16_t blen = static_cast<uint16_t>(f.len - 1);
+
+    switch (op) {
+    case netlink::CtrlOp::WifiConfig:
+        op_wifi_config(f.req_id, body, blen);
+        break;
+    case netlink::CtrlOp::WifiConnect:
+        if (!wifi_.configured()) {
+            reply(f.req_id, netlink::Status::Invalid, nullptr, 0);
+        } else {
+            wifi_.request_connect();
+            reply(f.req_id, netlink::Status::Ok, nullptr, 0);
+        }
+        break;
+    case netlink::CtrlOp::WifiDisconnect:
+        wifi_.request_disconnect();
+        reply(f.req_id, netlink::Status::Ok, nullptr, 0);
+        break;
+    case netlink::CtrlOp::WifiStatus:
+        op_wifi_status(f.req_id);
+        break;
+    case netlink::CtrlOp::WifiScan:
+        op_wifi_scan(f.req_id);
+        break;
+    case netlink::CtrlOp::Stats:
+        op_stats(f.req_id);
+        break;
+    case netlink::CtrlOp::IfInfo:
+        op_if_info(f.req_id);
+        break;
+    case netlink::CtrlOp::OtaBegin:
+    case netlink::CtrlOp::OtaEnd:
+    case netlink::CtrlOp::OtaAbort:
+        // The AmebaD image format is signed and packed by Realtek's OTA
+        // tooling; the bridge does not advertise kFeatureOta.
+        reply(f.req_id, netlink::Status::Unsupported, nullptr, 0);
+        break;
+    default:
+        reply(f.req_id, netlink::Status::Unsupported, nullptr, 0);
+        break;
+    }
+}
+
+void Bw16Link::op_wifi_config(uint16_t req_id, const uint8_t* body, uint16_t len) noexcept
+{
+    if (len < 2) {
+        reply(req_id, netlink::Status::Invalid, nullptr, 0);
+        return;
+    }
+    const uint8_t ssid_len = body[0];
+    if (ssid_len == 0 || ssid_len > 32 || len < 2u + ssid_len) {
+        reply(req_id, netlink::Status::Invalid, nullptr, 0);
+        return;
+    }
+    const uint8_t pass_len = body[1 + ssid_len];
+    if (pass_len > 64 || len < 3u + ssid_len + pass_len) {
+        reply(req_id, netlink::Status::Invalid, nullptr, 0);
+        return;
+    }
+
+    char ssid[33];
+    char pass[65];
+    std::memcpy(ssid, body + 1, ssid_len);
+    ssid[ssid_len] = '\0';
+    if (pass_len > 0) std::memcpy(pass, body + 2 + ssid_len, pass_len);
+    pass[pass_len] = '\0';
+
+    // The save flag is ignored: the AmebaD driver always persists the last
+    // successful join in its own flash partition.
+    const bool ok = wifi_.configure(ssid, pass);
+    reply(req_id, ok ? netlink::Status::Ok : netlink::Status::Invalid, nullptr, 0);
+}
+
+void Bw16Link::op_wifi_status(uint16_t req_id) noexcept
+{
+    const Bw16Wifi::Snapshot s = wifi_.snapshot();
+    netlink::WifiStatusReply r{};
+    r.state = static_cast<uint8_t>(s.state);
+    r.rssi  = s.rssi;
+    uint8_t gw[16];
+    uint8_t mask[16];
+    wifi_.ifinfo(r.ip, gw, mask);
+    r.ssid_len = s.ssid_len;
+    std::memcpy(r.ssid, s.ssid, s.ssid_len);
+    std::memcpy(r.bssid, s.bssid, sizeof r.bssid);
+    reply(req_id, netlink::Status::Ok, reinterpret_cast<const uint8_t*>(&r), sizeof r);
+}
+
+void Bw16Link::op_wifi_scan(uint16_t req_id) noexcept
+{
+    if (scan_req_id_ != 0) {
+        reply(req_id, netlink::Status::Busy, nullptr, 0);
+        return;
+    }
+    // The scan blocks the Wi-Fi worker for seconds; the reply is emitted from
+    // timers() once take_scan() has the packed result.
+    wifi_.request_scan();
+    scan_req_id_ = req_id;
+}
+
+void Bw16Link::op_stats(uint16_t req_id) noexcept
+{
+    netlink::LinkStats st{};
+    st.frames        = frames_;
+    st.crc_errors    = decoder_.crc_errors();
+    st.oversize      = decoder_.oversize();
+    st.rx_bytes      = rx_bytes_;
+    st.tx_bytes      = tx_bytes_;
+    st.windows       = windows_;
+    st.resets        = resets_;
+    st.rtt_us        = rtt_us_;
+    st.uptime_s      = now_ms() / 1000u;
+    st.tx_credit     = tx_credit_;
+    st.heap_free     = static_cast<uint32_t>(xPortGetFreeHeapSize());
+    st.heap_min_free = static_cast<uint32_t>(xPortGetMinimumEverFreeHeapSize());
+    reply(req_id, netlink::Status::Ok, reinterpret_cast<const uint8_t*>(&st), sizeof st);
+}
+
+void Bw16Link::op_if_info(uint16_t req_id) noexcept
+{
+    const Bw16Wifi::Snapshot s = wifi_.snapshot();
+    netlink::IfInfoReply r{};
+    r.state = static_cast<uint8_t>(s.state);
+    wifi_.ifinfo(r.ip, r.gw, r.netmask);
+    reply(req_id, netlink::Status::Ok, reinterpret_cast<const uint8_t*>(&r), sizeof r);
+}
+
+err_t Bw16Link::s_eth_input(struct pbuf* p, struct netif* netif) noexcept
+{
+    (void)netif;
+    Bw16Link* self = g_link;
+    if (self == nullptr || p == nullptr) {
+        if (p != nullptr) pbuf_free(p);
+        return ERR_OK;
+    }
+
+    const uint16_t len = static_cast<uint16_t>(p->tot_len);
+    if (len == 0 || len > netlink::kMaxPayload) {
+        pbuf_free(p);
+        ++self->wifi_drops_;
+        return ERR_OK;
+    }
+
+    uint8_t idx = 0;
+    if (xQueueReceive(self->free_q_, &idx, 0) == pdTRUE) {
+        PoolSlot& slot = self->pool_[idx];
+        slot.len = len;
+        (void)pbuf_copy_partial(p, slot.data, len, 0);
+        if (xQueueSend(self->ready_q_, &idx, 0) != pdTRUE) {
+            xQueueSend(self->free_q_, &idx, 0);
+            ++self->wifi_drops_;
+        }
+    } else {
+        ++self->wifi_drops_;
+    }
+
+    pbuf_free(p);
+    return ERR_OK;
 }
 
 extern "C" void bw16_app_start(void)
@@ -218,13 +571,13 @@ extern "C" void bw16_app_start(void)
     static Bw16Link link;
 
     if (!link.init()) {
-        printf("[bw16] SPI1 init failed\n");
+        printf("[bw16] SPI1/Wi-Fi init failed\n");
         return;
     }
-    printf("[bw16] netlink peer on SPI1, SCK %lu Hz\n",
+    printf("[bw16] netlink bridge on SPI1, SCK %lu Hz\n",
            static_cast<unsigned long>(Bw16Spi::kSckHz));
 
     const BaseType_t rc =
-        xTaskCreate(&Bw16Link::task_entry, "netlink", 1024, &link, tskIDLE_PRIORITY + 3, nullptr);
+        xTaskCreate(&Bw16Link::task_entry, "netlink", 1536, &link, tskIDLE_PRIORITY + 3, nullptr);
     if (rc != pdPASS) printf("[bw16] netlink task create failed\n");
 }

@@ -31,6 +31,7 @@ cp "$REPO"/shared/netlink/net_link_proto.h \
    "$REPO"/shared/netlink/net_link_codec.h \
    "$REPO"/shared/netlink/net_link_codec.cpp \
    "$HERE"/app/bw16_spi.h "$HERE"/app/bw16_spi.cpp \
+   "$HERE"/app/bw16_wifi.h "$HERE"/app/bw16_wifi.cpp \
    "$HERE"/app/bw16_link.h "$HERE"/app/bw16_link.cpp \
    "$APP"/
 
@@ -46,7 +47,7 @@ vpath %.c $(DIR)
 vpath %.cpp $(DIR)
 
 CSRC   = $(DIR)/main.c
-CXXSRC = $(DIR)/bw16_spi.cpp $(DIR)/bw16_link.cpp $(DIR)/net_link_codec.cpp
+CXXSRC = $(DIR)/bw16_spi.cpp $(DIR)/bw16_wifi.cpp $(DIR)/bw16_link.cpp $(DIR)/net_link_codec.cpp
 
 OBJS = $(patsubst %.c,%.o,$(notdir $(CSRC))) $(patsubst %.cpp,%.o,$(notdir $(CXXSRC)))
 

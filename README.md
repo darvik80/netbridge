@@ -5,9 +5,12 @@ the same netlink SPI link as the C3 (`shared/netlink`), so from the STM32's
 point of view any master that completes the handshake is a valid peer. The C3
 setup and the STM32 firmware are untouched.
 
-This milestone keeps the link up only: HELLO / HELLO_ACK handshake, PING / PONG
-heartbeats and WINDOW credit refresh. Bridged 802.3 traffic, Wi-Fi init and OTA
-are not forwarded yet; control requests are answered with `Status::Unsupported`.
+The bridge forwards 802.3 frames both ways, runs the Wi-Fi station on command
+(WIFI_CONFIG / WIFI_CONNECT / WIFI_DISCONNECT), reports association with EVT
+UP/DOWN, and answers WIFI_STATUS, WIFI_SCAN, IF_INFO and STATS. OTA is not
+supported: the AmebaD image format is signed and packed by Realtek tooling, so
+the `Ota` feature bit is not advertised and the three OTA requests are answered
+`Status::Unsupported`.
 
 ## Board
 
@@ -38,14 +41,41 @@ is never left unserved.
 
 Debug log: UART_LOG on PA7/PA8, 115200 8N1 (`[bw16] ...` lines).
 
+## Wi-Fi and bridging
+
+- The SDK's own init thread brings up lwIP and `wifi_on(RTW_MODE_STA)`; the
+  bridge only waits for `rltk_wlan_running(0)`.
+- A dedicated worker task owns every blocking Wi-Fi call, because
+  `wifi_connect()` can block for 20 s and the netlink heartbeat must keep
+  running. WIFI_CONFIG replies immediately; the join happens asynchronously
+  and the association is announced with EVT UP (rssi, channel, BSSID, SSID and
+  the STA MAC that the STM32 copies into its netif).
+- Before the first join the worker scans once to learn the AP's security mode;
+  a failed join retries every 5 s, a lost association is rejoined automatically.
+  WIFI_DISCONNECT stops the automatic retries until the next WIFI_CONFIG or
+  WIFI_CONNECT.
+- RX: the AmebaD `wlan0` input hook copies each pbuf into one of 8 static
+  1520-byte pool slots and the link task forwards it as a Data frame once the
+  STM32 grants credit.
+- TX: Data frames go to `rltk_wlan_send(0, ...)` on the STA interface. The
+  BW16's own lwIP has no IP address and is not used for forwarding; the STM32
+  runs the only DHCP client on the shared MAC.
+- Credentials are kept in RAM; the AmebaD driver persists the last successful
+  join in its flash partition by itself (FAST_CONNECT=1), so the save flag in
+  WIFI_CONFIG is accepted but has no additional effect.
+
 ## Protocol parameters
 
-- Features advertised: Spi | Log | Stats | Ota (`0x001E`), no Baud on this link.
+- Features advertised: Spi | Log | Stats (`0x0016`), no Baud and no Ota.
 - HELLO every 500 ms until HELLO_ACK; then WINDOW 4096 immediately.
+- A HELLO that arrives while the link is already up means the STM32 rebooted
+  faster than the silence timer: the link resets its peer-scoped framing state
+  and re-announces the current Wi-Fi association with EVT UP/DOWN.
 - PING every 1000 ms, WINDOW refresh every 500 ms.
 - 3000 ms of silence resets the link and restarts HELLO.
-- Control requests are answered `Status::Unsupported`, so the STM32 logs the
-  boot Wi-Fi config as rejected once and keeps `wifi=down` without retrying.
+- WIFI_SCAN blocks the Wi-Fi worker for a few seconds; the Resp is emitted by
+  the link task when the scan finishes (up to 16 APs: rssi, SSID length, SSID).
+  A second scan request while one is pending is answered `Status::Busy`.
 
 ## Build (WSL)
 
@@ -67,12 +97,11 @@ to `coprocessor/bw16/out/`:
 - `km4_boot_all.bin` — KM4 bootloader
 - `km0_km4_image2.bin` — combined KM0+KM4 application image
 
-`out/Image_Tool/` holds the Realtek flasher. Build log for the last run:
-`/tmp/bw16-build.log` when run as above.
+`out/Image_Tool/` holds the Realtek flasher.
 
-Note: the SDK's `basic_types.h` defines `u8`/`u16`/`u32` as macros; `bw16_link.h`
-undefines them after the SDK headers so the shared codec's `Reader`/`Writer`
-member names stay intact.
+Note: the SDK's `basic_types.h` defines `u8`/`u16`/`u32` as macros;
+`bw16_wifi.h` includes the SDK headers first and undefines them, so the shared
+codec's `Reader`/`Writer` member names stay intact.
 
 ## Flash
 
