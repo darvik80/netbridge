@@ -7,6 +7,10 @@
   python tools/build.py all                # bootstrap + tests + both bridges
 
 Transports can be limited with --transport uart|spi (default: both).
+
+--docker runs the C3 and BW16 builds in Linux containers instead of the host:
+the C3 builds use the espressif/idf image, BW16 uses docker/bw16.Dockerfile
+with the caller's AmebaD SDK and asdk toolchain bind-mounted.
 """
 from __future__ import annotations
 
@@ -27,11 +31,38 @@ import bootstrap  # noqa: E402
 IS_WINDOWS = sys.platform.startswith("win")
 PLAT_TAG = "win" if IS_WINDOWS else "linux"
 
+IDF_IMAGE = os.environ.get("NETBRIDGE_IDF_IMAGE", "espressif/idf:v5.5.1")
+BW16_IMAGE = os.environ.get("NETBRIDGE_BW16_IMAGE", "netbridge/bw16-build")
+
 
 def run(cmd, cwd: Path | None = None, env: dict | None = None) -> None:
     printable = cmd if isinstance(cmd, str) else " ".join(cmd)
     print(f"> {printable}", flush=True)
     subprocess.run(cmd, cwd=cwd, env=env, check=True)
+
+
+def docker_ready() -> None:
+    if not shutil.which("docker"):
+        raise SystemExit("--docker needs the Docker CLI on PATH")
+
+
+def docker_mount(host: Path, guest: str, read_only: bool = False) -> list[str]:
+    host = host.expanduser()
+    if not host.is_dir():
+        raise SystemExit(f"docker: {host} is not a directory")
+    if IS_WINDOWS and not host.drive:
+        raise SystemExit(
+            f"docker: {host} is not on a drive Docker Desktop can mount; "
+            "set AMEBA_SDK/AMEBA_TOOLCHAIN to a Windows path")
+    spec = f"{host.resolve().as_posix()}:{guest}" + (":ro" if read_only else "")
+    return ["-v", spec]
+
+
+def docker_as_user() -> list[str]:
+    # Root-owned files in a bind mount are painful on Linux hosts.
+    if IS_WINDOWS:
+        return []
+    return ["--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp"]
 
 
 def _has_export(path: Path) -> bool:
@@ -102,7 +133,10 @@ def run_tests(jobs: int) -> None:
     run(["ctest", "--test-dir", str(build), "--output-on-failure"], cwd=REPO)
 
 
-def run_c3(transport: str, jobs: int) -> None:
+def run_c3(transport: str, jobs: int, use_docker: bool = False) -> None:
+    if use_docker:
+        run_c3_docker(transport)
+        return
     idf = find_idf()
     if idf is None:
         raise SystemExit(
@@ -131,13 +165,30 @@ def run_c3(transport: str, jobs: int) -> None:
     print(f"C3 {transport}: {log_image if log_image.is_file() else build}", flush=True)
 
 
+def run_c3_docker(transport: str) -> None:
+    build = f"build/c3-{transport}-docker"
+    cmd = [
+        "docker", "run", "--rm", *docker_as_user(),
+        *docker_mount(REPO, "/work"),
+        "-w", "/work", IDF_IMAGE,
+        "idf.py", "-C", "bridges/esp32c3/app", "-B", build,
+        f"-DNETLINK_TRANSPORT={transport}", "build",
+    ]
+    run(cmd, cwd=REPO)
+    image = REPO / build / "netbridge_esp32c3_app.bin"
+    print(f"C3 {transport}: {image if image.is_file() else build}", flush=True)
+
+
 def wsl_path(p: Path) -> str:
     parts = p.resolve().parts
     drive = parts[0][0].lower()
     return f"/mnt/{drive}/" + "/".join(parts[1:]).replace("\\", "/")
 
 
-def run_bw16(transport: str) -> None:
+def run_bw16(transport: str, use_docker: bool = False) -> None:
+    if use_docker:
+        run_bw16_docker(transport)
+        return
     env_sdk = os.environ.get("AMEBA_SDK")
     env_tc = os.environ.get("AMEBA_TOOLCHAIN")
     if IS_WINDOWS:
@@ -161,6 +212,34 @@ def run_bw16(transport: str) -> None:
         run(["bash", str(REPO / "bridges" / "bw16" / "build.sh")], cwd=REPO, env=env)
 
 
+def _ameba_paths() -> tuple[Path, Path]:
+    sdk = Path(os.environ.get("AMEBA_SDK") or (Path.home() / "ameba" / "sdk"))
+    tc = Path(os.environ.get("AMEBA_TOOLCHAIN")
+              or (Path.home() / "ameba" / "tc" / "asdk-10.3.1" / "linux" / "newlib"))
+    return sdk.expanduser(), tc.expanduser()
+
+
+def run_bw16_docker(transport: str) -> None:
+    sdk, tc = _ameba_paths()
+    if subprocess.run(["docker", "image", "inspect", BW16_IMAGE],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+        run(["docker", "build", "-t", BW16_IMAGE, "-f",
+             str(REPO / "docker" / "bw16.Dockerfile"),
+             str(REPO / "docker")], cwd=REPO)
+    cmd = [
+        "docker", "run", "--rm", *docker_as_user(),
+        "-e", f"BW16_TRANSPORT={transport}",
+        "-e", "AMEBA_SDK=/ameba/sdk",
+        "-e", "AMEBA_TOOLCHAIN=/ameba/tc",
+        *docker_mount(REPO, "/work"),
+        *docker_mount(sdk, "/ameba/sdk"),
+        *docker_mount(tc, "/ameba/tc", read_only=True),
+        "-w", "/work", BW16_IMAGE,
+        "bash", "bridges/bw16/build.sh",
+    ]
+    run(cmd, cwd=REPO)
+
+
 def keep_bw16_images(transport: str) -> None:
     out = REPO / "bridges" / "bw16" / "out"
     dest = out / transport
@@ -182,20 +261,24 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["bootstrap", "tests", "c3", "bw16", "all"])
     ap.add_argument("--transport", choices=["uart", "spi", "both"], default="both")
+    ap.add_argument("--docker", action="store_true",
+                    help="run the C3 and BW16 builds in Linux containers")
     ap.add_argument("--offline", action="store_true", help="toolchains from cache only")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     args = ap.parse_args()
 
+    if args.docker and args.command in ("c3", "bw16", "all"):
+        docker_ready()
     if args.command in ("bootstrap", "all"):
         bootstrap.ensure_tools(offline=args.offline)
     if args.command in ("tests", "all"):
         run_tests(args.jobs)
     if args.command in ("c3", "all"):
         for t in transports(args.transport):
-            run_c3(t, args.jobs)
+            run_c3(t, args.jobs, args.docker)
     if args.command in ("bw16", "all"):
         for t in transports(args.transport):
-            run_bw16(t)
+            run_bw16(t, args.docker)
             keep_bw16_images(t)
     return 0
 

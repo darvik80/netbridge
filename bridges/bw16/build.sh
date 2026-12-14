@@ -90,6 +90,11 @@ if "bw16_app_start" not in src:
     print("main.c: bw16_app_start wired in")
 PY
 
+# Dependency files from an earlier build at another absolute path list that
+# path as a prerequisite and break make when the SDK tree is relocated (for
+# example when a Docker container mounts it at /ameba/sdk).
+find "$PROJ/asdk" "$LPROJ/asdk" -name '*.d' -delete
+
 # KM0 (project_lp) first: project_hp's image2 step merges the KM4 image with
 # the KM0 image into km0_km4_image2.bin.
 make -C "$LPROJ" all ASDK_TOOLCHAIN="$TC" ASDK_TOOLCHAIN_R="$TC"
