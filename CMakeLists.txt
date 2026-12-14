@@ -1,0 +1,28 @@
+cmake_minimum_required(VERSION 3.21)
+
+#------------------------------------------------------------------------------
+# netbridge - coprocessor network bridges and the host-side netlink SDK.
+#
+# Layout:
+#   proto/netlink          wire format shared by every side (C++17, no deps)
+#   hosts/stm32            netbridge::stm32, compiled into an STM32 firmware
+#   bridges/esp32c3        ESP-IDF project (own build)
+#   bridges/bw16           AmebaD project, built inside WSL (own build)
+#   tools/                 toolchain bootstrap and build helpers
+#   tests/                 host unit tests for the protocol and SDK
+#
+# The C3 and BW16 images are built by their own SDKs; this project only needs
+# a host compiler for the tests. Firmware projects pull hosts/stm32 in through
+# FetchContent and link netbridge::stm32.
+#------------------------------------------------------------------------------
+project(netbridge LANGUAGES C CXX)
+
+set(NETBRIDGE_PROTO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/proto" CACHE PATH
+    "Directory that contains netlink/")
+
+add_subdirectory(hosts/stm32)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
