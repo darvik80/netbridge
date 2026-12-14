@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "FreeRTOS.h"
 #include "PinNames.h"
 #include "serial_api.h"
 

@@ -584,10 +584,11 @@ extern "C" void bw16_app_start(void)
     static Bw16Link link;
 
     if (!link.init()) {
-        printf("[bw16] SPI1/Wi-Fi init failed\n");
+        printf("[bw16] transport/Wi-Fi init failed\n");
         return;
     }
-    printf("[bw16] netlink bridge on %s, %s\n", Phy::kName, Phy::kRateText);
+    printf("[bw16] netlink bridge on %s, %s\n",
+           Bw16Link::Phy::kName, Bw16Link::Phy::kRateText);
 
     const BaseType_t rc =
         xTaskCreate(&Bw16Link::task_entry, "netlink", 1536, &link, tskIDLE_PRIORITY + 3, nullptr);

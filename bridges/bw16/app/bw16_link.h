@@ -34,6 +34,13 @@
  */
 class Bw16Link {
 public:
+    /** @brief Physical link selected at build time (mutually exclusive). */
+#if BW16_TRANSPORT_SPI
+    using Phy = Bw16Spi;
+#else
+    using Phy = Bw16Uart;
+#endif
+
     /** @brief Bind the SPI transport, the pool and the Wi-Fi worker. */
     bool init() noexcept;
 
@@ -93,12 +100,6 @@ private:
     void op_wifi_scan(uint16_t req_id) noexcept;
     void op_stats(uint16_t req_id) noexcept;
     void op_if_info(uint16_t req_id) noexcept;
-
-#if BW16_TRANSPORT_SPI
-    using Phy = Bw16Spi;
-#else
-    using Phy = Bw16Uart;
-#endif
 
     Phy              phy_;
     Bw16Wifi         wifi_;

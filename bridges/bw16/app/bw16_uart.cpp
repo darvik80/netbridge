@@ -3,7 +3,7 @@
 bool Bw16Uart::init() noexcept
 {
     serial_init(&serial_, PB_1, PB_2);
-    serial_format(&serial_, 8, ParityNone, StopBits1);
+    serial_format(&serial_, 8, ParityNone, 1);
     serial_baud(&serial_, static_cast<int>(kBaud));
 
     while (serial_readable(&serial_) != 0) (void)serial_getc(&serial_);
