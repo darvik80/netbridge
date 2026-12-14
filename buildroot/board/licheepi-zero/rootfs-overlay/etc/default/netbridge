@@ -1,0 +1,27 @@
+# netbridge-linkd configuration for the Lichee Pi Zero (Allwinner V3s).
+
+NB_ENABLED=1
+
+# UART1 on the 2.54 mm header: IO-E21 = PE21 (TX), IO-E22 = PE22 (RX).
+# The external DTS patch aliases UART1 as serial1, so the port is stable.
+NB_TRANSPORT=uart
+NB_UART=/dev/ttyS1
+NB_BAUD=115200
+NB_UPGRADE=1
+
+# TAP interface presented to the IP stack.
+NB_TAP=nb0
+NB_MTU=1500
+# Leave empty to adopt the bridge station address.
+# NB_MAC=02:00:00:00:00:01
+
+# SPI is not an option on this SoC: the sun6i controller is master-only and
+# the netbridge link needs a slave port. UART1 is the link.
+# NB_TRANSPORT=spi is intentionally not configured.
+
+# Two-line ssid/password file, mode 600. Keep credentials out of git.
+# NB_WIFI_FILE=/etc/netbridge.wifi
+
+# Peer statistics period in seconds, 0 disables.
+NB_STATS=0
+NB_VERBOSE=0

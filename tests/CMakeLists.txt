@@ -17,6 +17,7 @@ target_include_directories(doctest INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/third_p
 add_executable(netbridge_tests
   test_main.cpp
   net_link_codec_test.cpp
+  kmod_wire_test.cpp
   tx_ready_gate_test.cpp
   net_if_select_test.cpp
   dns_resolve_policy_test.cpp
@@ -32,6 +33,15 @@ target_include_directories(netbridge_tests PRIVATE
 target_link_libraries(netbridge_tests PRIVATE doctest)
 if(UNIX)
   target_link_libraries(netbridge_tests PRIVATE m)
+  find_package(Threads REQUIRED)
+  target_sources(netbridge_tests PRIVATE
+    linux_link_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../hosts/linux/net/link_engine.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../hosts/linux/net/log.cpp
+  )
+  target_include_directories(netbridge_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../hosts/linux)
+  target_link_libraries(netbridge_tests PRIVATE Threads::Threads)
 endif()
 
 target_compile_options(netbridge_tests PRIVATE -Wall -Wextra -Wshadow -O1)

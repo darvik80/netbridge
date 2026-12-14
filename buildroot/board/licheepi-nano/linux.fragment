@@ -1,0 +1,7 @@
+# netbridge: the sipeed fragment disables networking for size; the host
+# daemon needs NET for its TAP interface.
+CONFIG_NET=y
+CONFIG_PACKET=y
+CONFIG_INET=y
+CONFIG_UNIX=y
+CONFIG_TUN=y

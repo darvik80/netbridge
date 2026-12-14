@@ -22,10 +22,12 @@ protocol engine and expose an Ethernet-style interface to their IP stack.
 | `proto/netlink` | Frame codec (COBS + CRC-32C), messages, constants. No dependencies. |
 | `hosts/stm32` | `netbridge::stm32`: STM32 side of the link plus the lwIP netif driver. |
 | `hosts/esp32` | `netbridge_esp32`: ESP-IDF component for esp32 / esp32s3 / esp32c3 hosts with an esp_netif driver. |
+| `hosts/linux` | `netbridge-linkd`: POSIX host with a TAP interface over UART or a slave spidev. |
+| `buildroot` | BR2_EXTERNAL tree: `netbridge-host` package and images for QEMU aarch64, Lichee Pi Zero and Lichee Nano. |
 | `examples` | `esp32_host` (full IDF project) and `stm32` (integration example for `hosts/stm32`). |
 | `bridges/esp32c3` | ESP-IDF project and its `netbridge_esp32c3` component. |
 | `bridges/bw16` | AmebaD application, `build.sh`, and a Python flasher in `tools/`. |
-| `docs` | Wiring diagrams for the UART and SPI links. |
+| `docs` | Wiring diagrams for the UART and SPI links and the Lichee boards. |
 | `docker` | Container images used by `build.py --docker`. |
 | `tests` | Host unit tests for the codec and the hardware-free SDK headers. |
 
@@ -105,6 +107,87 @@ the bridge once with `wifi_config(ssid, pass, save)`.
 idf.py -C examples/esp32_host set-target esp32c3   # or esp32 / esp32s3
 idf.py -C examples/esp32_host -DNETLINK_TRANSPORT=uart build
 ```
+
+## Linux host
+
+`hosts/linux` builds `netbridge-linkd`, the POSIX half of a link. It owns one
+transport, runs the same protocol engine as the firmware hosts and puts the
+802.3 frames on a TAP interface, so DHCP, routing and sockets stay in the local
+kernel:
+
+```sh
+cmake -S . -B build -DNETBRIDGE_BUILD_LINKD=ON
+cmake --build build
+sudo build/hosts/linux/netbridge-linkd --uart /dev/ttyUSB0 --tap nb0
+```
+
+- UART: raw 8N1 with `termios2`/`BOTHER` for the baud ladder; `--no-upgrade`
+  pins the initial rate.
+- SPI: the daemon is the slave, so the spidev controller must run in target
+  mode and the device tree child node must be named `slave`. `--ready-gpio N`
+  drives READY through sysfs.
+- The TAP adopts the bridge station address on Evt Up and comes up with it;
+  `--mac` pins a fixed address instead. Wi-Fi credentials can be provisioned
+  from a mode-600 two-line file with `--wifi-file`.
+
+## Buildroot
+
+`buildroot/` is a BR2_EXTERNAL tree. It packages the daemon as
+`netbridge-host` and adds `netbridge_qemu_aarch64_defconfig`, an aarch64 virt
+image that starts it from BusyBox init:
+
+```sh
+make -C /path/to/buildroot BR2_EXTERNAL="$PWD/buildroot" netbridge_qemu_aarch64_defconfig
+make -C /path/to/buildroot
+/path/to/buildroot/output/images/start-qemu.sh
+```
+
+The daemon is configured in `/etc/default/netbridge` (transport, port, TAP,
+baud ladder) and started by `/etc/init.d/S50netbridge`. The QEMU image wires
+its second PL011 (guest `/dev/ttyAMA1`) to a unix socket,
+`/tmp/netbridge-link.sock` by default (`NETBRIDGE_LINK_SOCK` overrides it), so
+a bridge or a test harness attaches without hardware. `eth0` stays the
+management interface; run `udhcpc -i nb0` once the bridge associates. The
+kernel carries TUN, spidev/spi-slave and GPIO sysfs; the virt machine has no
+SPI controller, so the SPI transport is exercised on real hardware only.
+
+### Lichee Pi Zero and Lichee Nano
+
+Two Allwinner boards get their own defconfig. Both use UART1 for the link
+and keep UART0 as the boot console; the external DTS patch aliases UART1 as
+`serial1`, so the daemon always opens `/dev/ttyS1`:
+
+```sh
+make -C /path/to/buildroot BR2_EXTERNAL="$PWD/buildroot" netbridge_licheepi_zero_defconfig
+make -C /path/to/buildroot BR2_EXTERNAL="$PWD/buildroot" netbridge_licheepi_nano_defconfig
+```
+
+Build one board at a time: each defconfig resets the Buildroot configuration,
+so use a separate output directory (`O=`) or a separate tree to keep both.
+
+| Board | SoC | Image | Link pins | Console |
+|-------|-----|-------|-----------|---------|
+| Lichee Pi Zero | V3s | `output/images/sdcard.img` (SD card) | PE21 TX / PE22 RX (header IO-E21/IO-E22) | UART0 PB8/PB9 |
+| Lichee Nano | F1C100s | `output/images/flash.bin` (SPI NOR, FEL mode) | PA3 TX / PA2 RX | UART0 PE0/PE1 |
+
+![Lichee Pi Zero UART link](docs/licheepi-zero-link.svg)
+
+![Lichee Nano UART link](docs/licheepi-nano-link.svg)
+
+The Zero image follows the upstream sipeed board layout (u-boot, FAT boot
+partition, ext4 root). The Nano image is the upstream 16 MB SPI-flash layout
+(u-boot, DTB, 5 MB kernel, JFFS2 root); the kernel fragment re-enables the
+network stack that the size-tuned sipeed fragment turns off, and the internal
+toolchain is built with C++ for the daemon. Flash it with `sunxi-fel` as
+described in `board/sipeed/licheepi_nano/readme.txt` in Buildroot.
+
+Both board overlays share the init script with the QEMU image
+(`board/common/rootfs-overlay`) and add only their own
+`/etc/default/netbridge`.
+
+SPI cannot carry the link on either SoC: their `spi-sun6i` controller only
+implements master mode, and the Nano's SPI0 drives the on-board NOR flash.
+The UART transport, including the baud ladder, is what the defconfigs set up.
 
 ## Builds
 

@@ -1,0 +1,34 @@
+# netbridge-linkd configuration. The daemon keeps retrying when the device is
+# absent, so this may be enabled before the link hardware exists.
+
+NB_ENABLED=1
+
+# uart or spi
+NB_TRANSPORT=uart
+
+# UART link. On the QEMU image the second PL011 (the netbridge-link socket of
+# start-qemu.sh) is ttyAMA1; on a board use its own port, e.g. /dev/ttyS0.
+NB_UART=/dev/ttyAMA1
+NB_BAUD=115200
+# 1 walks the baud ladder when the bridge advertises it; 0 stays at NB_BAUD.
+NB_UPGRADE=1
+
+# TAP interface presented to the IP stack.
+NB_TAP=nb0
+NB_MTU=1500
+# Leave empty to adopt the bridge station address.
+# NB_MAC=02:00:00:00:00:01
+
+# SPI link: the bridge is the master, this side is the slave. The controller
+# must run in target mode and expose a child node named "slave" with spidev.
+# NB_TRANSPORT=spi
+# NB_SPI=/dev/spidev0.0
+# NB_SPI_CHUNK=1024
+# NB_READY_GPIO=42
+
+# Two-line ssid/password file, mode 600. Keep credentials out of git.
+# NB_WIFI_FILE=/etc/netbridge.wifi
+
+# Peer statistics period in seconds, 0 disables.
+NB_STATS=0
+NB_VERBOSE=0

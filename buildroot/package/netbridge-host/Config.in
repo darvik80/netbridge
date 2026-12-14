@@ -1,0 +1,18 @@
+config BR2_PACKAGE_NETBRIDGE_HOST
+	bool "netbridge-host"
+	depends on BR2_USE_MMU
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	help
+	  netbridge-linkd, the Linux half of a netlink bridge. It owns one
+	  physical link (UART, or a spidev whose controller runs in target
+	  mode), runs the netlink protocol engine and presents the 802.3
+	  frames on a TAP interface such as nb0.
+
+	  Configure it in /etc/default/netbridge; /etc/init.d/S50netbridge
+	  starts it at boot.
+
+	  https://github.com/darvik80/netbridge
+
+comment "netbridge-host needs a toolchain w/ threads"
+	depends on BR2_USE_MMU
+	depends on !BR2_TOOLCHAIN_HAS_THREADS

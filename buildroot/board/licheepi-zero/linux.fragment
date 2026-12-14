@@ -1,0 +1,2 @@
+# netbridge: sunxi_defconfig leaves TUN out.
+CONFIG_TUN=y

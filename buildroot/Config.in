@@ -1,0 +1,1 @@
+source "$BR2_EXTERNAL_NETBRIDGE_PATH/package/netbridge-host/Config.in"

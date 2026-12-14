@@ -1,0 +1,85 @@
+#!/bin/sh
+#
+# netbridge-linkd: the TAP host of a netlink bridge.
+
+DAEMON=/usr/sbin/netbridge-linkd
+PIDFILE=/var/run/netbridge-linkd.pid
+
+[ -r /etc/default/netbridge ] && . /etc/default/netbridge
+
+NB_ENABLED=${NB_ENABLED:-1}
+NB_TRANSPORT=${NB_TRANSPORT:-uart}
+NB_UART=${NB_UART:-/dev/ttyAMA1}
+NB_BAUD=${NB_BAUD:-115200}
+NB_UPGRADE=${NB_UPGRADE:-1}
+NB_TAP=${NB_TAP:-nb0}
+NB_MTU=${NB_MTU:-1500}
+NB_SPI=${NB_SPI:-/dev/spidev0.0}
+NB_SPI_CHUNK=${NB_SPI_CHUNK:-1024}
+NB_READY_GPIO=${NB_READY_GPIO:-}
+NB_MAC=${NB_MAC:-}
+NB_WIFI_FILE=${NB_WIFI_FILE:-}
+NB_STATS=${NB_STATS:-0}
+NB_VERBOSE=${NB_VERBOSE:-0}
+
+start()
+{
+	printf "Starting netbridge-linkd: "
+
+	if [ "$NB_ENABLED" != 1 ]; then
+		echo "disabled"
+		return 0
+	fi
+
+	ARGS="--tap $NB_TAP --mtu $NB_MTU --baud $NB_BAUD"
+	if [ "$NB_TRANSPORT" = spi ]; then
+		ARGS="$ARGS --spi $NB_SPI --spi-chunk $NB_SPI_CHUNK"
+		[ -n "$NB_READY_GPIO" ] && ARGS="$ARGS --ready-gpio $NB_READY_GPIO"
+	else
+		ARGS="$ARGS --uart $NB_UART"
+	fi
+	[ "$NB_UPGRADE" = 1 ] || ARGS="$ARGS --no-upgrade"
+	[ -n "$NB_MAC" ] && ARGS="$ARGS --mac $NB_MAC"
+	[ -n "$NB_WIFI_FILE" ] && ARGS="$ARGS --wifi-file $NB_WIFI_FILE"
+	[ "$NB_STATS" != 0 ] && ARGS="$ARGS --stats $NB_STATS"
+	[ "$NB_VERBOSE" = 1 ] && ARGS="$ARGS -v"
+
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x "$DAEMON" -- $ARGS
+	if [ $? -eq 0 ]; then
+		echo "OK"
+	else
+		echo "FAIL"
+	fi
+}
+
+stop()
+{
+	printf "Stopping netbridge-linkd: "
+	start-stop-daemon -K -q -p "$PIDFILE"
+	if [ $? -eq 0 ]; then
+		echo "OK"
+	else
+		echo "not running"
+	fi
+	rm -f "$PIDFILE"
+}
+
+status()
+{
+	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+		echo "netbridge-linkd: running"
+	else
+		echo "netbridge-linkd: stopped"
+		return 3
+	fi
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart|reload) stop; start ;;
+	status) status ;;
+	*) echo "usage: $0 {start|stop|restart|status}"; exit 1 ;;
+esac
+
+exit 0
