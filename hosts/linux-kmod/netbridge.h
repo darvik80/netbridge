@@ -6,21 +6,30 @@
  * @file netbridge.h
  * @brief Shared definitions of the Linux kernel half of a netlink bridge.
  *
- * The module registers one Ethernet netdev per serdev UART it is bound to and
- * speaks the same COBS/CRC-32C frame stream as the STM32 and ESP32-C3 firmwares
- * and as the userspace netbridge-linkd daemon, so the two host implementations
- * are interchangeable on the wire.
+ * The module registers one Ethernet netdev per bridge line it is bound to and speaks
+ * the same COBS/CRC-32C frame stream as the STM32 and ESP32-C3 firmwares and as the
+ * userspace netbridge-linkd daemon, so the two host implementations are
+ * interchangeable on the wire.
+ *
+ * A line is a serdev UART or an SPI target, and the engine only ever reaches it
+ * through &struct nb_phy_ops, so a board can carry either transport without the
+ * kernel configuration of the other one.
  */
 
 #include <linux/netdevice.h>
-#include <linux/serdev.h>
+#include <linux/of.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
+#include <linux/version.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 
 #include "net_link_wire.h"
 #include "nb_uapi.h"
+
+#if !IS_ENABLED(CONFIG_SERIAL_DEV_BUS) && !IS_ENABLED(CONFIG_SPI)
+#error "netbridge needs CONFIG_SERIAL_DEV_BUS for the UART line or CONFIG_SPI for the SPI target"
+#endif
 
 #define NB_DRV_NAME		"netbridge"
 #define NB_IF_TEMPLATE		"nb%d"
@@ -70,6 +79,18 @@
 /** @brief Free slots at which the transmit queue is stopped. */
 #define NB_TX_LOW_SLOTS		2u
 
+/**
+ * @brief The SPI link, sized to what the bridge master clocks.
+ *
+ * The bridge owns the clock and opens one chip-select frame of NB_SPI_CHUNK bytes,
+ * so the host keeps a transfer of exactly that length armed and the frames it has
+ * nothing to say in come back zero-padded, which the decoder reads as delimiters.
+ */
+#define NB_SPI_CHUNK		1024u
+#define NB_SPI_SCK_HZ		5000000u
+/** @brief Bytes the SPI phy buffers between the engine and the armed chunk. */
+#define NB_SPI_TX_RING		4096u
+
 /** @brief Longest forwarded bridge log line. */
 #define NB_PEER_LOG_MAX		120
 /** @brief Bytes of a control reply kept for the caller, a full scan included. */
@@ -98,6 +119,31 @@ enum nb_state {
 	NB_BAUD_MANUAL,		/**< a control request asked for a specific rate. */
 	NB_TIERS_DONE,		/**< the UART capability probe already ran. */
 	NB_MISMATCH_LOG,	/**< a one-shot log about an incompatible peer. */
+};
+
+/**
+ * @brief One physical link under the protocol engine.
+ *
+ * The engine reaches the line through this table and nothing else, so the serdev UART
+ * binding and the SPI target binding differ by the table alone: the same scheduler,
+ * the same credit windows and the same frames drive either one. room(), write() and
+ * wait_idle() are called from the work item, which is the only context that may sleep;
+ * a phy's receive path runs wherever the bus delivers bytes and may not.
+ */
+struct nb_phy_ops {
+	const char	*name;	/**< as it appears in the log and to nbctl. */
+	bool		spi;	/**< the SPI phy: carries NB_FEATURE_SPI, has no rate ladder. */
+	u32		rate;	/**< bit/s for a phy that never changes rate. */
+	/** @brief Bytes the line can take right now without waiting. */
+	size_t		(*room)(struct nb_net *nb);
+	/** @brief Hand @p len bytes to the line, return how many it took. */
+	ssize_t		(*write)(struct nb_net *nb, const u8 *data, size_t len);
+	/** @brief Sleep until the line has taken everything, up to @p timeout jiffies. */
+	void		(*wait_idle)(struct nb_net *nb, unsigned long timeout);
+	/** @brief Forget what the line still holds; used when the session drops. */
+	void		(*flush)(struct nb_net *nb);
+	/** @brief NULL on a phy with no rate to switch, else move it to @p rate. */
+	int		(*set_baud)(struct nb_net *nb, u32 rate);
 };
 
 /** @brief Decoded frame handed to the link layer. */
@@ -169,7 +215,8 @@ struct nb_logline {
 /** @brief Driver private attached to the netdev. */
 struct nb_net {
 	struct net_device	*netdev;
-	struct serdev_device	*sdev;
+	const struct nb_phy_ops	*phy;
+	void			*phy_priv;	/**< owned by the phy binding. */
 	struct workqueue_struct	*wq;
 	struct delayed_work	dwork;
 	spinlock_t		lock;	/**< link state, slots and counters */
@@ -183,6 +230,8 @@ struct nb_net {
 	u8			tx_head;
 	u8			tx_tail;
 	u8			tx_count;
+	/** @brief Assembly buffer for the encoder, reached only with nb->lock held. */
+	u8			tx_frame[NB_MAX_FRAME];
 	/** Work-owned copy handed to the sleeping UART write. */
 	u8			drain[NB_MAX_ENCODED_WIRE];
 	/** Peer log lines staged in the receive callback, printed by the work. */
@@ -268,7 +317,7 @@ void nb_crc32c_build(void);
 u32 nb_crc32c(const u8 *data, size_t len);
 size_t nb_cobs_encode(const u8 *src, size_t len, u8 *dst, size_t cap);
 bool nb_cobs_decode(const u8 *src, size_t len, u8 *dst, size_t cap, size_t *out_len);
-size_t nb_encode_frame(u8 type, u8 chan, u8 flags, u16 req_id,
+size_t nb_encode_frame(u8 *scratch, u8 type, u8 chan, u8 flags, u16 req_id,
 		       const u8 *payload, u16 len, u8 *out, size_t cap);
 void nb_decoder_reset(struct nb_decoder *d);
 void nb_decoder_feed(struct nb_decoder *d, const u8 *data, size_t len);
@@ -293,8 +342,45 @@ int nb_link_baud_request(struct nb_net *nb, u32 rate);
 
 /* nb_net.c */
 extern const struct net_device_ops nb_netdev_ops;
+/** @brief Device tree match shared by both bindings; the bus tells them apart. */
+extern const struct of_device_id nb_of_match[];
 
+struct nb_net *nb_net_alloc(struct device *parent, const char *wq_name,
+			    const struct nb_phy_ops *phy, void *phy_priv);
+int nb_net_register(struct nb_net *nb);
+void nb_net_quiesce(struct nb_net *nb);
+void nb_net_release(struct nb_net *nb);
 void nb_net_adopt_mac(struct nb_net *nb, const u8 *mac);
+
+/* nb_serdev.c and nb_spi.c: one binding per physical link, registered only when the
+ * kernel the module is built against has the bus. */
+#if IS_ENABLED(CONFIG_SERIAL_DEV_BUS)
+int nb_serdev_register(void);
+void nb_serdev_unregister(void);
+#else
+static inline int nb_serdev_register(void)
+{
+	return 0;
+}
+
+static inline void nb_serdev_unregister(void)
+{
+}
+#endif
+
+#if IS_ENABLED(CONFIG_SPI)
+int nb_spi_register(void);
+void nb_spi_unregister(void);
+#else
+static inline int nb_spi_register(void)
+{
+	return 0;
+}
+
+static inline void nb_spi_unregister(void)
+{
+}
+#endif
 
 /* nb_genl.c */
 int nb_genl_register(void);

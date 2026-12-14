@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 1200 600">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="660" viewBox="0 0 1200 660">
   <defs>
     <marker id="arrowRight" viewBox="0 0 10 10" refX="8" refY="5"
             markerWidth="9" markerHeight="9" orient="auto-start-reverse">
@@ -11,21 +11,21 @@
     </marker>
   </defs>
 
-  <rect x="0" y="0" width="1200" height="600" fill="#ffffff"/>
+  <rect x="0" y="0" width="1200" height="660" fill="#ffffff"/>
 
   <g font-family="Segoe UI, Arial, sans-serif">
     <text x="40" y="46" font-size="28" font-weight="700" fill="#0f172a">
       Physical link over UART — Lichee Pi Zero (V3s) ↔ Wi-Fi bridge
     </text>
     <text x="40" y="74" font-size="16" fill="#475569">
-      UART1 on the 2.54 mm header, 8N1, no flow control, shared ground. The board runs netbridge-linkd.
+      UART1 on the 2.54 mm header, 8N1, no flow control, shared ground. The host is netbridge.ko.
     </text>
 
     <!-- ================= board card ================= -->
     <rect x="60" y="130" width="360" height="330" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
     <path d="M 60 144 Q 60 130 74 130 L 406 130 Q 420 130 420 144 L 420 186 L 60 186 Z" fill="#334155"/>
     <text x="84" y="160" font-size="21" font-weight="700" fill="#ffffff">Lichee Pi Zero</text>
-    <text x="84" y="178" font-size="13" fill="#cbd5e1">host · Allwinner V3s · /dev/ttyS1</text>
+    <text x="84" y="178" font-size="13" fill="#cbd5e1">host · Allwinner V3s · netbridge.ko → nb0</text>
 
     <g font-size="18" font-weight="600" fill="#0f172a" text-anchor="end">
       <text x="402" y="236">IO-E21 — TX</text>
@@ -67,18 +67,18 @@
     <line x1="420" y1="370" x2="780" y2="370" stroke="#94a3b8" stroke-width="3"/>
 
     <!-- ================= notes ================= -->
-    <rect x="60" y="486" width="1080" height="96" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
-    <text x="76" y="510" font-size="14" fill="#334155">
-      Both sides are 3.3 V. Cross the lines: TX always goes to the bridge RX. Debug console stays on UART0
-      (PB8 = TX, PB9 = RX), so a USB-serial adapter can watch the boot without disturbing the link.
+    <rect x="60" y="486" width="1080" height="134" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+    <text x="76" y="508" font-size="14" fill="#334155">
+      <tspan x="76">Both sides are 3.3 V. Cross the lines: TX always goes to the bridge RX. Debug console stays on UART0</tspan>
+      <tspan x="76" dy="17">(PB8 = TX, PB9 = RX), so a USB-serial adapter can watch the boot without disturbing the link.</tspan>
     </text>
-    <text x="76" y="531" font-size="14" fill="#334155">
-      The netbridge DTS patch assigns UART1 to PE21/PE22 and aliases it as serial1; netbridge-linkd opens
-      /dev/ttyS1 at 115200 bit/s and climbs the baud ladder when the bridge advertises the Baud feature.
+    <text x="76" y="546" font-size="14" fill="#334155">
+      <tspan x="76">The netbridge DTS patch assigns UART1 to PE21/PE22 and adds a serdev child; netbridge.ko binds that</tspan>
+      <tspan x="76" dy="17">node, boots the line at 115200 bit/s and climbs the baud ladder when the bridge advertises the Baud feature.</tspan>
     </text>
-    <text x="76" y="552" font-size="14" fill="#334155">
-      SPI is not available on the V3s for this link: the sun6i controller is master-only, and the netbridge
-      transport requires a slave port. Use the UART link.
+    <text x="76" y="584" font-size="14" fill="#334155">
+      <tspan x="76">SPI is not available on the V3s for this link: the sun6i controller is master-only, and the netbridge</tspan>
+      <tspan x="76" dy="17">transport requires a slave port. Use the UART link.</tspan>
     </text>
   </g>
 </svg>

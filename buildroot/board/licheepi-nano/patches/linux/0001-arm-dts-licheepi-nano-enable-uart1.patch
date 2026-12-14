@@ -10,7 +10,7 @@ index 4389672..3cc306e 100644
  		spi0 = &spi0;
  	};
  
-@@ -71,3 +72,9 @@
+@@ -71,3 +72,15 @@
  	usb0_id_det-gpios = <&pio 4 2 GPIO_ACTIVE_HIGH>; /* PE2 */
  	status = "okay";
  };
@@ -19,4 +19,10 @@ index 4389672..3cc306e 100644
 +	pinctrl-names = "default";
 +	pinctrl-0 = <&uart1_pa_pins>;
 +	status = "okay";
++
++	/* The kernel host binds to this UART as its serdev slave and registers
++	 * the Ethernet interface nb0 for the netbridge link. */
++	netbridge {
++		compatible = "netbridge,netlink";
++	};
 +};

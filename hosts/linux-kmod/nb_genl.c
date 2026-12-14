@@ -30,9 +30,20 @@ static const struct nla_policy nb_genl_policy[NB_A_MAX + 1] = {
 	[NB_A_IFINDEX]		= { .type = NLA_U32 },
 	[NB_A_OP]		= { .type = NLA_U8 },
 	[NB_A_BAUD]		= { .type = NLA_U32 },
-	[NB_A_SSID]		= NLA_POLICY_MAX_LEN(NB_SSID_MAX),
-	[NB_A_PASS]		= NLA_POLICY_MAX_LEN(NB_PASS_MAX),
+	/* The credentials arrive as the bytes themselves, not as C strings, so they are
+	 * bounded by length rather than required to be terminated. */
+	[NB_A_SSID]		= { .type = NLA_STRING, .len = NB_SSID_MAX },
+	[NB_A_PASS]		= { .type = NLA_STRING, .len = NB_PASS_MAX },
 };
+
+/**
+ * @brief Bytes a scan reply can need: a count and one record per access point.
+ *
+ * The bridge caps both the record count and the SSID length, so the reply is bounded by
+ * the contract rather than by the frame size; nb_control() truncates anything beyond it,
+ * which leaves a shorter list instead of a 1.5 KB stack frame on a 32-bit kernel.
+ */
+#define NB_SCAN_RESP_MAX	(1u + NB_SCAN_MAX_AP * (2u + NB_SSID_MAX))
 
 static struct genl_family nb_genl_family;
 
@@ -230,7 +241,7 @@ static int nb_cmd_stats(struct sk_buff *skb, struct genl_info *info)
 	struct net_device *dev;
 	struct nb_net *nb;
 	void *hdr;
-	u8 resp[NB_RESP_MAX];
+	u8 resp[sizeof(struct nb_link_stats)];
 	size_t len = sizeof(resp);
 	int ret;
 
@@ -267,7 +278,7 @@ static int nb_cmd_wifi(struct sk_buff *skb, struct genl_info *info)
 	struct net_device *dev;
 	struct nb_net *nb;
 	void *hdr;
-	u8 resp[NB_RESP_MAX];
+	u8 resp[sizeof(struct nb_wifi_status_reply)];
 	size_t len = sizeof(resp);
 	u8 op = NB_GENL_WIFI_STATUS;
 	int ret;
@@ -324,7 +335,7 @@ static int nb_cmd_scan(struct sk_buff *skb, struct genl_info *info)
 	const u8 *p, *end;
 	void *hdr, *ap;
 	unsigned int count = 0;
-	u8 resp[NB_RESP_MAX];
+	u8 resp[NB_SCAN_RESP_MAX];
 	size_t len = sizeof(resp);
 	int ret;
 

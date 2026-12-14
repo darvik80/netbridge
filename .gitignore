@@ -9,3 +9,15 @@ __pycache__/
 *.pyc
 sdkconfig
 sdkconfig.old
+
+# kbuild output from an in-tree module build, and the client it also produces
+*.o
+*.o.d
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+.*.cmd
+modules.order
+Module.symvers
+/hosts/linux-kmod/nbctl

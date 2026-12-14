@@ -56,7 +56,7 @@ static int nb_queue(struct nb_net *nb, u8 type, u8 chan, u8 flags, u16 req_id,
 		return -ENOSPC;
 
 	slot = &nb->txq[nb->tx_tail];
-	n = nb_encode_frame(type, chan, flags, req_id, payload, len,
+	n = nb_encode_frame(nb->tx_frame, type, chan, flags, req_id, payload, len,
 			    slot->data, sizeof(slot->data));
 	if (n == 0u)
 		return -EIO;
@@ -441,7 +441,7 @@ void nb_rx_bytes(struct nb_net *nb, const u8 *data, size_t len)
 /* ---------------------------------------------------------------- link sessions */
 
 /** @brief Drop the negotiated link without touching the line rate. */
-void nb_quiesce(struct nb_net *nb)
+static void nb_quiesce(struct nb_net *nb)
 {
 	unsigned long irqf;
 

@@ -116,14 +116,22 @@ bool nb_cobs_decode(const u8 *src, size_t len, u8 *dst, size_t cap, size_t *out_
 	return true;
 }
 
-size_t nb_encode_frame(u8 type, u8 chan, u8 flags, u16 req_id,
+/**
+ * @brief Assemble a frame in the caller's buffer and COBS it into @p out.
+ * @param scratch NB_MAX_FRAME bytes the caller owns, because a full frame does not
+ *		  belong on the stack of a 32-bit kernel.
+ *
+ * The transmit queue is the only caller and it holds nb->lock, so one device-wide
+ * buffer serves every frame without a second copy.
+ */
+size_t nb_encode_frame(u8 *scratch, u8 type, u8 chan, u8 flags, u16 req_id,
 		       const u8 *payload, u16 len, u8 *out, size_t cap)
 {
-	u8 frame[NB_MAX_FRAME];
+	u8 *frame = scratch;
 	size_t plain = NB_HEADER_BYTES + (size_t)len + NB_CRC_BYTES;
 	size_t encoded;
 
-	if (len > NB_MAX_PAYLOAD || plain > NB_MAX_FRAME || !out)
+	if (len > NB_MAX_PAYLOAD || plain > NB_MAX_FRAME || !out || !frame)
 		return 0;
 	if (len != 0u && !payload)
 		return 0;

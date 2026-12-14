@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700" viewBox="0 0 1200 700">
   <defs>
     <marker id="arrowToSlave" viewBox="0 0 10 10" refX="8" refY="5"
             markerWidth="9" markerHeight="9" orient="auto-start-reverse">
@@ -11,7 +11,7 @@
     </marker>
   </defs>
 
-  <rect x="0" y="0" width="1200" height="640" fill="#ffffff"/>
+  <rect x="0" y="0" width="1200" height="700" fill="#ffffff"/>
 
   <g font-family="Segoe UI, Arial, sans-serif">
     <text x="40" y="46" font-size="28" font-weight="700" fill="#0f172a">
@@ -85,18 +85,18 @@
     <text x="604" y="454" font-size="14" fill="#16a34a" text-anchor="middle">READY</text>
 
     <!-- ================= notes ================= -->
-    <rect x="60" y="528" width="1080" height="88" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
-    <text x="76" y="552" font-size="14" fill="#334155">
-      One chip-select frame per ~1 KiB DMA transfer; 0x00 padding is sent only for the tail of a short chunk.
-      The master clocks while READY is high, plus one idle probe every 500 ms.
+    <rect x="60" y="528" width="1080" height="136" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+    <text x="76" y="550" font-size="14" fill="#334155">
+      <tspan x="76">One chip-select frame per ~1 KiB DMA transfer; 0x00 padding is sent only for the tail of a short chunk.</tspan>
+      <tspan x="76" dy="17">The master clocks while READY is high, plus one idle probe every 500 ms.</tspan>
     </text>
-    <text x="76" y="574" font-size="14" fill="#334155">
-      The rate is fixed at 5 MHz; set_baud() is refused on this PHY. READY and CS must tolerate 3.3 V —
-      both parts are 3.3 V only.
+    <text x="76" y="592" font-size="14" fill="#334155">
+      <tspan x="76">The rate is fixed at 5 MHz; set_baud() is refused on this PHY. READY and CS must tolerate 3.3 V —</tspan>
+      <tspan x="76" dy="17">both parts are 3.3 V only.</tspan>
     </text>
-    <text x="76" y="596" font-size="14" fill="#334155">
-      An ESP32-family host (hosts/esp32) takes the slave side instead of the STM32, with pins from its Kconfig;
-      the C3-host defaults match the numbers shown above.
+    <text x="76" y="634" font-size="14" fill="#334155">
+      <tspan x="76">An ESP32-family host (hosts/esp32) takes the slave side instead of the STM32, with pins from its Kconfig;</tspan>
+      <tspan x="76" dy="17">the C3-host defaults match the numbers shown above.</tspan>
     </text>
   </g>
 </svg>

@@ -1,6 +1,12 @@
 #!/bin/sh
 #
-# netbridge-linkd: the TAP host of a netlink bridge.
+# netbridge: the Linux host of a netlink bridge.
+#
+# A board uses one of two hosts. The kernel module takes the UART that the device
+# tree describes and registers nb0 by itself, so loading it is the whole start; the
+# linkd daemon owns a tty or a spidev and creates a TAP, so it needs the options
+# below. The module wins when both are installed, because two hosts on one line
+# would each fight the other for the bridge.
 
 DAEMON=/usr/sbin/netbridge-linkd
 PIDFILE=/var/run/netbridge-linkd.pid
@@ -22,14 +28,51 @@ NB_WIFI_FILE=${NB_WIFI_FILE:-}
 NB_STATS=${NB_STATS:-0}
 NB_VERBOSE=${NB_VERBOSE:-0}
 
-start()
+# Built-in counts too: /sys/module exists either way, so a kernel that carries the
+# host does not get a modprobe it cannot answer.
+module_loaded()
+{
+	[ -d /sys/module/netbridge ]
+}
+
+module_path()
+{
+	dir=/lib/modules/$(uname -r)
+	for ko in "$dir/netbridge.ko" "$dir/netbridge.ko.gz" "$dir/netbridge.ko.xz" \
+		  "$dir/netbridge.ko.zst"
+	do
+		[ -e "$ko" ] && { echo "$ko"; return; }
+	done
+
+	return 1
+}
+
+start_module()
+{
+	ko=$(module_path)
+
+	printf "Starting netbridge (kernel host): "
+
+	if module_loaded; then
+		echo "already loaded"
+		return 0
+	fi
+
+	# modprobe needs the module index, which a small image may not carry; the
+	# module has no dependencies, so loading the file directly is equivalent.
+	if ! modprobe netbridge 2>/dev/null && ! insmod "$ko"; then
+		echo "FAIL"
+		return 1
+	fi
+
+	echo "OK"
+}
+
+start_daemon()
 {
 	printf "Starting netbridge-linkd: "
 
-	if [ "$NB_ENABLED" != 1 ]; then
-		echo "disabled"
-		return 0
-	fi
+	[ -x "$DAEMON" ] || { echo "not installed"; return 0; }
 
 	ARGS="--tap $NB_TAP --mtu $NB_MTU --baud $NB_BAUD"
 	if [ "$NB_TRANSPORT" = spi ]; then
@@ -52,20 +95,49 @@ start()
 	fi
 }
 
+start()
+{
+	if [ "$NB_ENABLED" != 1 ]; then
+		printf "netbridge: "
+		echo "disabled"
+		return 0
+	fi
+
+	if module_path >/dev/null; then
+		start_module
+	else
+		start_daemon
+	fi
+}
+
 stop()
 {
-	printf "Stopping netbridge-linkd: "
-	start-stop-daemon -K -q -p "$PIDFILE"
-	if [ $? -eq 0 ]; then
+	if ! module_loaded; then
+		printf "Stopping netbridge-linkd: "
+		start-stop-daemon -K -q -p "$PIDFILE"
+		if [ $? -eq 0 ]; then
+			echo "OK"
+		else
+			echo "not running"
+		fi
+		rm -f "$PIDFILE"
+		return 0
+	fi
+
+	printf "Stopping netbridge (kernel host): "
+	if rmmod netbridge; then
 		echo "OK"
 	else
-		echo "not running"
+		echo "FAIL (interface still in use?)"
 	fi
-	rm -f "$PIDFILE"
 }
 
 status()
 {
+	if module_loaded; then
+		echo "netbridge: kernel host loaded, see nbctl status"
+		return 0
+	fi
 	if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
 		echo "netbridge-linkd: running"
 	else

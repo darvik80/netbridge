@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 1200 600">
   <defs>
     <marker id="arrowRight" viewBox="0 0 10 10" refX="8" refY="5"
             markerWidth="9" markerHeight="9" orient="auto-start-reverse">
@@ -11,7 +11,7 @@
     </marker>
   </defs>
 
-  <rect x="0" y="0" width="1200" height="560" fill="#ffffff"/>
+  <rect x="0" y="0" width="1200" height="600" fill="#ffffff"/>
 
   <g font-family="Segoe UI, Arial, sans-serif">
     <text x="40" y="46" font-size="28" font-weight="700" fill="#0f172a">
@@ -67,14 +67,14 @@
     <line x1="420" y1="370" x2="780" y2="370" stroke="#94a3b8" stroke-width="3"/>
 
     <!-- ================= notes ================= -->
-    <rect x="60" y="492" width="1080" height="52" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+    <rect x="60" y="492" width="1080" height="96" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
     <text x="76" y="514" font-size="14" fill="#334155">
-      Boot rate: 115200 bit/s. When both sides advertise the Baud feature the host raises the line over the
-      ladder (4.67 / 4.2 / 2.625 / 1.5 Mbit/s) and keeps the fastest tier that passes a 64-frame probe.
+      <tspan x="76">Boot rate: 115200 bit/s. When both sides advertise the Baud feature the host raises the line over the</tspan>
+      <tspan x="76" dy="17">ladder (4.67 / 4.2 / 2.625 / 1.5 Mbit/s) and keeps the fastest tier that passes a 64-frame probe.</tspan>
     </text>
-    <text x="76" y="534" font-size="14" fill="#334155">
-      BW16: UART3 PB_1 (TX) / PB_2 (RX) at a fixed 115200 bit/s — it does not advertise the Baud feature,
-      so the link stays on the boot rate.
+    <text x="76" y="562" font-size="14" fill="#334155">
+      <tspan x="76">BW16: UART3 PB_1 (TX) / PB_2 (RX) at a fixed 115200 bit/s — it does not advertise the Baud feature,</tspan>
+      <tspan x="76" dy="17">so the link stays on the boot rate.</tspan>
     </text>
   </g>
 </svg>

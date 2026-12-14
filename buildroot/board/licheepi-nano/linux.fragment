@@ -1,7 +1,14 @@
-# netbridge: the sipeed fragment disables networking for size; the host
-# daemon needs NET for its TAP interface.
+# netbridge: the sipeed fragment disables networking for size; the kernel host
+# registers a netdev, so the networking core, packet sockets and UNIX sockets
+# (for udhcpc and nbctl) have to come back. A daemon-based image would need
+# CONFIG_TUN on top of these.
 CONFIG_NET=y
 CONFIG_PACKET=y
 CONFIG_INET=y
 CONFIG_UNIX=y
-CONFIG_TUN=y
+
+# netbridge kernel host: the Ethernet interface is bound to a serdev slave of the
+# UART the device tree describes, which needs the serial core to register its ports
+# as serdev controllers.
+CONFIG_SERIAL_DEV_BUS=y
+CONFIG_SERIAL_DEV_CTRL_TTYPORT=y

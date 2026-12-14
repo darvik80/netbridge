@@ -37,9 +37,10 @@ modules:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) modules
 
 # nbctl talks generic netlink through plain sockets, so the C library is all it
-# needs; nothing here links against libnl or libmnl.
+# needs; nothing here links against libnl or libmnl. It still reads the wire header
+# for the statistics structure, hence the same include the module is given.
 nbctl: nbctl.c
-	$(CC) $(CFLAGS) -std=gnu11 -Wall -Wextra -O2 -o $@ $<
+	$(CC) $(CFLAGS) -std=gnu11 -Wall -Wextra -O2 -I$(CURDIR)/../../proto/netlink -o $@ $<
 
 install-modules: modules
 	$(MAKE) -C $(KDIR) M=$(CURDIR) INSTALL_MOD_PATH=$(DESTDIR) modules_install
