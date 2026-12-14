@@ -142,9 +142,12 @@ cases the external device-tree patch is what configures the link.
 | Lichee Nano | F1C100s | PA3 TX / PA2 RX | UART0 PE0/PE1 |
 
 After the board boots, `ip link` shows `nb0`, the link comes up on its own, and
-`udhcpc -i nb0` starts the network. Neither Allwinner SoC can carry the link over SPI: their
-`spi-sun6i` controller implements master mode only, and the Nano's SPI0 drives the on-board
-NOR flash.
+`udhcpc -i nb0` starts the network. Neither SoC has an SPI line to draw: the V3s carries a
+single SPI block and the F1C100s two, all of them `allwinner,sun8i-h3-spi`, and the mainline
+driver for that compatible — `spi-sun4i` — registers a master and has no target mode, while
+the netbridge SPI transport asks the host to answer as the target. The Nano's SPI0 (PC0–PC3)
+is also the on-board 16 MB boot NOR. The SPI diagram above therefore describes a different
+board; on these two the link is UART, with the ladder.
 
 ## Timing
 

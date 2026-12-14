@@ -77,8 +77,8 @@
       <tspan x="76" dy="17">node, boots the line at 115200 bit/s and climbs the baud ladder when the bridge advertises the Baud feature.</tspan>
     </text>
     <text x="76" y="584" font-size="14" fill="#334155">
-      <tspan x="76">SPI is not available on the V3s for this link: the sun6i controller is master-only, and the netbridge</tspan>
-      <tspan x="76" dy="17">transport requires a slave port. Use the UART link.</tspan>
+      <tspan x="76">There is no SPI variant of this diagram: the V3s has one SPI block, PC0–PC3 as allwinner,sun8i-h3-spi,</tspan>
+      <tspan x="76" dy="17">and spi-sun4i registers it as a master only, so this link has no SPI form: wire it over UART.</tspan>
     </text>
   </g>
 </svg>

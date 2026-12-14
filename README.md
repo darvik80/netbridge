@@ -305,12 +305,15 @@ nbctl provision nb0 MySSID
 The bridge keeps the credentials in its own flash and reconnects after a reboot,
 so the board holds no secrets on disk.
 
-SPI cannot carry the link on either SoC: their `spi-sun6i` controller only
-implements master mode, and the Nano's SPI0 drives the on-board NOR flash. The
-kernel host needs the same target-capable controller as the daemon, plus
-`SPI_SLAVE=y` where `spi_target_abort()` lives, so an SPI line belongs to a board
-built for it. The UART transport, including the baud ladder, is what the defconfigs
-set up.
+There is no SPI wiring for these two boards because there is nothing to wire: the
+netbridge SPI transport needs the host to answer as a target, and the Allwinner
+SPI block on both SoCs — `spi0` on the V3s, `spi0`/`spi1` on the F1C100s, all
+`allwinner,sun8i-h3-spi` — is driven by `spi-sun4i`, which registers a master and
+implements no target mode. On the Nano SPI0 (PC0–PC3) is the on-board 16 MB boot
+NOR, and the V3s has only that one block, also on PC0–PC3. The picture such a
+line would take is `docs/linux-spi-link.svg`; it belongs to a board with a
+target-capable controller, and these two are not it. The UART transport,
+including the baud ladder, is what the defconfigs set up.
 
 ## Builds
 

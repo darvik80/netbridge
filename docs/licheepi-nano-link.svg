@@ -77,8 +77,8 @@
       <tspan x="76" dy="17">node, boots the line at 115200 bit/s and climbs the baud ladder when the bridge advertises the Baud feature.</tspan>
     </text>
     <text x="76" y="584" font-size="14" fill="#334155">
-      <tspan x="76">SPI0 (PC0–PC3) is wired to the on-board 16 MB NOR flash and the sun6i controller is master-only, so</tspan>
-      <tspan x="76" dy="17">the SPI netbridge transport cannot be used here. Use the UART link.</tspan>
+      <tspan x="76">No SPI diagram either: SPI0 (PC0–PC3) is the on-board 16 MB boot NOR, SPI1 (PA/PE) is the same</tspan>
+      <tspan x="76" dy="17">allwinner,sun8i-h3-spi block, and spi-sun4i registers both as masters only. Wire this link over UART.</tspan>
     </text>
   </g>
 </svg>

@@ -24,9 +24,10 @@ NB_MTU=1500
 # equivalent is local-mac-address in the netbridge node of the device tree.
 # NB_MAC=02:00:00:00:00:01
 
-# SPI is not an option on this SoC: the sun6i controller is master-only and
-# the netbridge link needs a slave port. UART1 is the link.
-# NB_TRANSPORT=spi is intentionally not configured.
+# SPI is not an option on this SoC: SPI0 is the on-board boot NOR, SPI1 is the
+# same allwinner,sun8i-h3-spi block, and spi-sun4i registers both as masters
+# only, while the netbridge link needs the host to be the target. UART1 is the
+# link, so NB_TRANSPORT=spi is intentionally not configured.
 
 # Two-line ssid/password file, mode 600. Keep credentials out of git.
 # The kernel host holds no credentials file at all: provision once with
