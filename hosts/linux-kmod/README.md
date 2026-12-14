@@ -70,8 +70,10 @@ this transport.
 
 Without a fixed address the interface adopts the bridge's station address when the
 association arrives, which is what keeps the access point seeing a single MAC for the pair.
-With `local-mac-address` — or the inherited `mac-address` property — the address is pinned
-and `ip link set ... address` is refused. `netbridge.baud_auto=0` pins the line at the boot
+The adoption is skipped rather than queued while the interface is running, so bring `nb0` up
+after the bridge joins, or set the address yourself. With `local-mac-address` — or the
+inherited `mac-address` property — the address is pinned and `ip link set ... address` is
+refused with `EBUSY`. `netbridge.baud_auto=0` pins the line at the boot
 rate instead of walking the ladder, which is the knob to reach for when a line driver or a
 long cable cannot hold 4.666 Mbaud.
 

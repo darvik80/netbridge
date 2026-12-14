@@ -43,7 +43,8 @@ The wire format is identical on every transport and target: COBS-framed
 messages with a CRC-32C, HELLO/HELLO_ACK handshake, absolute byte-credit
 windows in both directions, 1 s PING and 3 s silence timeout, and a control
 channel for Wi-Fi, stats, info and OTA. A transport advertises itself with the
-`Spi` feature bit; the handshake rejects a peer built for the other PHY.
+`Spi` feature bit; a peer built for the other PHY is noticed and named in a
+warning, because the frames themselves are identical on either line.
 
 ## Wiring
 

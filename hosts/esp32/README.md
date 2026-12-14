@@ -15,17 +15,20 @@ path: transmit and receive cross into that task through static frame pools, and 
 calls — Wi-Fi, statistics, OTA, line rate — are queued to it, which means they may be made
 from any application task. `esp_netif` gets a custom Ethernet-style driver, so DHCP,
 routing and plain sockets work unchanged, and the interface follows the bridge's
-association rather than its own radio state: it comes up on the bridge's Evt Up and copies
-the bridge's station address into the netif, because the link is bridged, not routed. Wi-Fi
-credentials therefore go to the bridge once, with `wifi_config(ssid, pass, save)`.
+association rather than its own radio state: it comes up on the bridge's Evt Up and starts
+DHCP there, and Evt Down or link silence takes it down. Its hardware address is the host's own
+factory MAC with the locally-administered bit forced, set once when the driver attaches; the
+bridge's station address arrives with Evt Up and is kept for reporting, not applied — unlike
+the STM32 and Linux hosts, which take it over. Wi-Fi credentials therefore go to the bridge
+once, with `wifi_config(ssid, pass, save)`.
 
 ## Choosing the transport
 
 `NETLINK_TRANSPORT` is a CMake cache string, `uart` by default and validated against
 `uart|spi`; it picks the source file and publishes `NETLINK_TRANSPORT_SPI` to the whole
 project, so the host and the bridge image agree on the handshake. A peer built for the
-other PHY is rejected when the feature bits are compared, and only the UART transport
-advertises `Baud`.
+other PHY is named once in a warning rather than refused — the framing is the same on both
+wires — and only the UART transport advertises `Baud`.
 
 ```sh
 idf.py -C examples/esp32_host set-target esp32c3      # or esp32 / esp32s3

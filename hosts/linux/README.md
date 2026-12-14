@@ -43,7 +43,7 @@ engine alone does not.
 | `--tap NAME` | `nb0` | TAP interface to create |
 | `--baud RATE` | `115200` | rate the line starts at |
 | `--no-upgrade` | off | pin that rate instead of walking the ladder |
-| `--mtu N` | `1500` | interface MTU, 576…65521, and never above what a frame can carry |
+| `--mtu N` | `1500` | interface MTU, accepted in 576…65521 |
 | `--spi-chunk N` | `1024` | bytes per chip-select frame, 64…65536 |
 | `--ready-gpio N` | off | drive READY through `/sys/class/gpio/gpioN` |
 | `--mac AA:BB:…` | adopt | pin a fixed hardware address |
@@ -55,8 +55,9 @@ engine alone does not.
 
 The port is opened non-blocking and set to raw 8N1 through `termios2` with `BOTHER`, which
 is what lets the daemon ask for a rate that has no `B_` constant; the ladder therefore
-works over a serial link the same way it does in firmware, and reception runs on 16 KiB and
-8 KiB rings so a stalled writer cannot drop frames. Cross the data lines — the adapter's TX
+works over a serial link the same way it does in firmware. Reads fill a 16 KiB ring and
+writes drain an 8 KiB one through non-blocking `read()`/`write()`, so the engine never waits
+on the port and a stalled peer cannot drop frames. Cross the data lines — the adapter's TX
 into the bridge's RX — and tie the grounds together; both sides are 3.3 V TTL, so an RS-232
 port or a 5 V adapter will damage the bridge, and the adapter's VCC pin is a level
 reference rather than a supply for a radio.
@@ -87,8 +88,9 @@ The TAP comes up with the bridge's station address when the association arrives,
 what keeps the AP seeing one MAC for the pair; `--mac` pins an address instead. `nb0` needs
 its own lease — `udhcpc -i nb0`, or the distribution's client — and any management interface
 keeps its own, so a board reachable over `eth0` stays reachable while the bridge is being
-debugged. The MTU is capped by the frame size the wire carries (1520 bytes of payload), and
-the default 1500 fits.
+debugged. `--mtu` is checked only against 576…65521: the wire carries at most 1520 bytes of
+payload and the engine drops anything larger, so a bigger MTU asks the kernel for traffic the
+link cannot send. The default 1500 fits.
 
 ## Provisioning Wi-Fi
 

@@ -77,10 +77,12 @@ spidev (`hosts/linux/README.md`).
 named `netlink`. Credentials live in the NVS namespace `netlink`, so a bridge that has joined
 once rejoins by itself after a reboot and the host keeps no secret. Association is announced
 to the host as EVT UP carrying RSSI, channel, BSSID, SSID and the station MAC — the address
-the host copies into its interface — and a failed join retries in the background while a
+an STM32 or Linux host copies into its interface, because the AP drops frames sourced
+elsewhere — and a failed join retries in the background while a
 `WIFI_DISCONNECT` stops those retries until the next configuration. A scan blocks the Wi-Fi
-worker for a few seconds and answers with up to sixteen access points; a second request while
-one is pending is answered `Busy`. The bridge also forwards its own log records over the
+worker for a few seconds and answers with up to sixteen access points, hidden ones included,
+or `Busy` when the scan itself cannot be started or read back. An update already in progress
+is answered `Busy` the same way. The bridge also forwards its own log records over the
 control channel when the host asks for them, and reports `esp_reset_reason()` in HELLO_ACK so
 a host can tell a power cycle from a watchdog.
 

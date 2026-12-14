@@ -13,6 +13,10 @@ use that firmware's board drivers, kernel and lwIP port. A working consumer is
 | lwIP 2.2 with `NO_SYS=1` | its lwIP port |
 | `USART3_IRQHandler` → `net::NetLink::uart_isr()` (UART build) or `SPI2_IRQHandler` / `DMA1_Stream4_IRQHandler` → `net::NetLinkSpi` hooks (SPI build) | its vector table |
 
+![UART link](../../docs/uart-link.svg)
+
+![SPI link](../../docs/spi-link.svg)
+
 ## Wiring it into a firmware
 
 ```cmake
