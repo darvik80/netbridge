@@ -2,5 +2,7 @@ build/
 .toolchains/
 .cache/
 out/
+tools/dist/
+.idea/
 __pycache__/
 *.pyc

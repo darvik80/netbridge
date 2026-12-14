@@ -83,3 +83,38 @@ python tools/flash_bw16.py COM9 --images bridges/bw16/out
 ```
 
 See `bridges/bw16/README.md` for wiring and the flash procedure.
+
+## Toolchains
+
+`tools/toolchains.json` is the manifest: per platform (win32, linux) it lists
+the xpack `arm-none-eabi` and `openocd` archives with URL and SHA-256; ESP-IDF
+and the AmebaD SDK are detected, not downloaded.
+
+`tools/bootstrap.py` installs the manifest into `.toolchains/<platform>/<tool>`,
+shares one download cache in `.toolchains/downloads`, and writes
+`env.sh`/`env.ps1` exporting the tool paths. Re-running is idempotent.
+
+```sh
+python tools/bootstrap.py                 # all managed tools
+python tools/bootstrap.py --only openocd  # one tool
+python tools/bootstrap.py --offline       # cache only
+python tools/bootstrap.py --bundle        # zip verified archives into tools/dist
+```
+
+External SDKs come from environment variables (`IDF_PATH`, `AMEBA_SDK`,
+`AMEBA_TOOLCHAIN`) or the usual install locations; the script prints what it
+found and what it is missing.
+
+`tools/build.py` drives every build on the current platform, using Ninja when
+present and MinGW Makefiles otherwise on Windows, and WSL for the BW16 build:
+
+```sh
+python tools/build.py tests
+python tools/build.py c3 --transport uart
+python tools/build.py bw16 --transport spi
+python tools/build.py all --transport both
+```
+
+Build trees are platform-tagged (`build/host-tests-<platform>`,
+`build/c3-<transport>-<platform>`) so Windows and WSL never share a CMake
+cache. BW16 images are copied to `out/<transport>`, ready for the flasher.
