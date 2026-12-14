@@ -27,8 +27,12 @@
 #include "net_link_wire.h"
 #include "nb_uapi.h"
 
-#if !IS_ENABLED(CONFIG_SERIAL_DEV_BUS) && !IS_ENABLED(CONFIG_SPI)
-#error "netbridge needs CONFIG_SERIAL_DEV_BUS for the UART line or CONFIG_SPI for the SPI target"
+/* The bindings are named by the Makefile, in the same test that adds their objects, so a
+ * declared register function always has a definition behind it. The kernel options they
+ * stand for are checked there rather than here: a bus built as a module has the symbols
+ * this driver needs but cannot supply them to it at load time. */
+#if !defined(NB_UART_BINDING) && !defined(NB_SPI_BINDING)
+#error "netbridge needs CONFIG_SERIAL_DEV_BUS=y for the UART line or CONFIG_SPI_SLAVE=y for the SPI target"
 #endif
 
 #define NB_DRV_NAME		"netbridge"
@@ -120,6 +124,9 @@ enum nb_state {
 	NB_TIERS_DONE,		/**< the UART capability probe already ran. */
 	NB_MISMATCH_LOG,	/**< a one-shot log about an incompatible peer. */
 };
+
+/** @brief The driver private of one link, defined below. */
+struct nb_net;
 
 /**
  * @brief One physical link under the protocol engine.
@@ -352,9 +359,11 @@ void nb_net_quiesce(struct nb_net *nb);
 void nb_net_release(struct nb_net *nb);
 void nb_net_adopt_mac(struct nb_net *nb, const u8 *mac);
 
-/* nb_serdev.c and nb_spi.c: one binding per physical link, registered only when the
- * kernel the module is built against has the bus. */
-#if IS_ENABLED(CONFIG_SERIAL_DEV_BUS)
+/* nb_serdev.c and nb_spi.c: one binding per physical link, declared real only when the
+ * Makefile added that object. A board uses one line, so the binding it did not get
+ * contributes a stub rather than a link error. The target half of the SPI API, and with
+ * it spi_target_abort(), lives under CONFIG_SPI_SLAVE rather than CONFIG_SPI. */
+#ifdef NB_UART_BINDING
 int nb_serdev_register(void);
 void nb_serdev_unregister(void);
 #else
@@ -368,7 +377,7 @@ static inline void nb_serdev_unregister(void)
 }
 #endif
 
-#if IS_ENABLED(CONFIG_SPI)
+#ifdef NB_SPI_BINDING
 int nb_spi_register(void);
 void nb_spi_unregister(void);
 #else

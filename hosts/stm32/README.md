@@ -1,0 +1,128 @@
+# STM32 host
+
+The STM32 side of a netlink link: the protocol engine, the lwIP `netif` that carries
+bridged 802.3 frames, and the two physical links the engine can run over. This directory
+is an interface library rather than a program — its sources are compiled into your
+firmware target, which supplies the board drivers, the kernel and the lwIP port they
+expect. Reading this page should tell you which transport your board can wire, which
+pins that claim, and what your firmware has to provide before the link will start.
+
+![UART link](../../docs/uart-link.svg)
+
+## What the component supplies
+
+`netbridge::stm32` gives the firmware a `net::NetLink` object that owns the framed stream
+to the bridge — COBS plus CRC-32C, the HELLO handshake, absolute byte-credit windows in
+both directions, the 1 s heartbeat and the 3 s silence timer — and an `esp`-free lwIP
+`netif` in front of it (`net::wifi_netif_init`, `ethernet_input`), so DHCP, DNS and
+sockets behave as they would on a wired interface. The bridge, not this code, owns the
+radio: Wi-Fi credentials, scans and association are control-channel requests.
+
+Nothing here runs a thread of its own. The engine advances when your network loop calls
+`poll()` and `tick(ticks_ms())`, and it writes bytes only from the context you call it
+in, which is why the link belongs to one task and control requests must not come from
+lwIP callbacks.
+
+## What the firmware must provide
+
+| Requirement | Provided by the consumer |
+| --- | --- |
+| `kernel/rtos.h` (`ticks_ms`, `sleep_ms`), `kernel/net_mux.h` | its RTOS or a bare-metal shim |
+| `log.h` (`LOG_INFO`, `LOG_WARN`) | its console logger |
+| `stm32f4xx.h`, `driver/pin.h`, `driver/uart.h`, `utils/dma_rx_ring.h` | board support |
+| lwIP 2.2 with `NO_SYS=1`, `netif/ethernet.h` | its lwIP port |
+| `USART3_IRQHandler` → `net::NetLink::uart_isr()` (UART) | its vector table |
+| `SPI2_IRQHandler` / `DMA1_Stream4_IRQHandler` → the `NetLinkSpi` hooks (SPI) | its vector table |
+
+`examples/stm32` is a worked consumer of that contract, including the start-up order:
+`lwip_init()`, then `netif_add()` with `net::wifi_netif_init` and `ethernet_input` and
+that netif made the default, then `NetLink::init()` with a frame sink and the timer pump,
+then `set_wifi_cb()` so DHCP starts and stops with the bridge's association.
+
+## Choosing the transport
+
+`NETLINK_TRANSPORT` (`uart` by default, or `spi`) decides which source is compiled in and
+sets `NETLINK_TRANSPORT_SPI` for every consumer, so the firmware and the bridge image are
+built for the same PHY. The transport advertises itself with the `Spi` feature bit and a
+peer built for the other line is refused at the handshake, which turns a wrong `-D` into a
+message rather than a link that never comes up. Only UART has a rate to negotiate; an SPI
+line is fixed.
+
+## UART: USART3
+
+| STM32 | Signal | Bridge | Notes |
+|-------|--------|--------|-------|
+| PB10 | USART3_TX, AF7 | ESP32-C3 GPIO6 (U1RXD) · BW16 PB_2 | to the bridge RX, `Speed::VeryHigh` |
+| PB11 | USART3_RX, AF7 | ESP32-C3 GPIO7 (U1TXD) · BW16 PB_1 | pulled up, so the idle line stays high |
+| GND | | GND | common ground, both sides 3.3 V |
+
+Reception is a circular DMA transfer — DMA1 Stream1, Channel 4 — into an 8 KiB ring that
+is placed in `.dma_bss` because DMA1 cannot reach CCM RAM, and the ISR runs at priority
+14 so it stays above the RTOS tick and PendSV. Transmission is polled and waits for the
+transfer-complete flag, deliberately: the baud ladder rewrites `BRR`, and a byte still in
+the shifter at that moment would be garbage. TX is therefore synchronous, which is what
+makes the credit window the only flow control the link needs — there is no RTS/CTS and no
+ready line on a UART link.
+
+## SPI: SPI2 as slave
+
+![SPI link](../../docs/spi-link.svg)
+
+The bridge is the master and owns the clock, so the STM32 is the slave on SPI2 with
+hardware NSS and mode 0, 8-bit, MSB first, at a fixed 5 MHz. All four pins are AF5.
+
+| STM32 | Signal | ESP32-C3 bridge | BW16 bridge | Direction |
+|-------|--------|-----------------|-------------|-----------|
+| PB13 | SPI2_SCK | GPIO4 | PA14 | bridge → STM32 |
+| PC3 | SPI2_MOSI | GPIO3 | PA12 | bridge → STM32 |
+| PB14 | SPI2_MISO | GPIO2 | PA13 | STM32 → bridge |
+| PB12 | SPI2_NSS | GPIO5 | PA15 | bridge → STM32 |
+| PC0 | READY (GPIO) | GPIO10 | PA30 | STM32 → bridge |
+
+MOSI is PC3 rather than the textbook PB15 because PB15 is not routed to this board's
+header; the alternate mapping is the one the harness is wired for. Each chip-select frame
+carries 1024 bytes, moved by DMA: RX on DMA1 Stream3 Channel 0, TX on DMA1 Stream4
+Channel 0 running two circular 512-byte stages behind a 4 KiB software ring, with the
+short tail of a chunk padded with zeroes, which the peer reads as framing delimiters.
+
+READY is an output driven by `net::TxReadyGate`, and it stays high until the ring *and*
+both DMA stages are empty, because a low READY only means "nothing left to clock" once the
+last stage has actually gone out. The line is optional: a bridge that cannot see it clocks
+a probe chunk every 500 ms, so an unwired pin costs latency rather than the link.
+
+## Control calls and the ladder
+
+`wifi_config(ssid, pass, save)`, `wifi_connect()`, `wifi_disconnect()`, `stats()` and the
+three `ota_*` calls all block the calling thread until the bridge answers, so run them
+from a control task. A BW16 peer advertises neither `Ota` nor `Baud`; it stays at 115200
+bit/s and is flashed over its ROM bootloader instead.
+
+With the UART transport, once the link is ready and the peer advertises `Baud`,
+`upgrade_baud()` walks 4.666, 4.2, 2.625 and 1.5 Mbaud from the top and keeps the first
+tier that survives a two-sided switch and a 64-frame integrity probe; a refused tier is
+skipped for the rest of the boot, `demote_baud()` steps back down, and a link that falls
+silent parks the UART on 115200 bit/s again. The timers around all of this are HELLO every
+500 ms, PING every 1000 ms, window refresh every 500 ms, and a link reset after 3000 ms of
+silence.
+
+## Consuming the component
+
+```cmake
+set(NETLINK_TRANSPORT "uart" CACHE STRING "" FORCE)   # or "spi"
+add_subdirectory(path/to/netbridge/hosts/stm32)
+target_link_libraries(firmware PRIVATE netbridge::stm32)
+```
+
+The same as a pinned dependency:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(netbridge
+  GIT_REPOSITORY https://github.com/darvik80/netbridge.git
+  GIT_TAG        v0.2.0)
+FetchContent_MakeAvailable(netbridge)
+target_link_libraries(appcore PRIVATE netbridge::stm32)
+```
+
+See `examples/stm32/README.md` for the integration walkthrough and the root `README.md`
+for the wire contract the other three hosts share.

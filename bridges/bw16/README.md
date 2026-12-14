@@ -19,8 +19,10 @@ The app runs on KM4; KM0 runs the stock boot image.
 
 ## Wiring to the STM32
 
-The STM32 is the SPI slave (`firmware/src/net/net_link_spi.h`); the BW16 is the
-SPI1 master. All signals are 3.3 V; tie grounds together.
+The STM32 is the SPI slave (`hosts/stm32/net/net_link_spi.h`); the BW16 is the
+SPI1 master. All signals are 3.3 V; tie grounds together. The shape of the link is
+`docs/spi-link.svg`, which draws the ESP32-C3 master, so read its GPIO numbers as the
+PA numbers in the table below.
 
 | BW16 module | Signal | STM32 | Direction |
 |-------------|--------|-------|-----------|

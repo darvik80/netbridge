@@ -27,6 +27,16 @@ module_param(baud_auto, bool, 0644);
 MODULE_PARM_DESC(baud_auto,
 		 "Raise the line rate to the fastest the wiring survives (default: on)");
 
+/* dev_set_mac_address() widened its address argument from struct sockaddr to
+ * struct sockaddr_storage in 6.16. The address a driver copies begins at the same
+ * offset in both, so one union serves either kernel.
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+#define NB_MAC_ARG(addr)	&((addr)->ss)
+#else
+#define NB_MAC_ARG(addr)	((struct sockaddr *)(addr))
+#endif
+
 static void nb_net_setup(struct net_device *dev)
 {
 	ether_setup(dev);
@@ -151,16 +161,19 @@ const struct net_device_ops nb_netdev_ops = {
 void nb_net_adopt_mac(struct nb_net *nb, const u8 *mac)
 {
 	struct net_device *dev = nb->netdev;
-	struct sockaddr sa;
+	union {
+		struct sockaddr sa;
+		struct sockaddr_storage ss;
+	} addr;
 
 	if (nb->has_fixed_mac || !is_valid_ether_addr(mac) ||
 	    ether_addr_equal(dev->dev_addr, mac))
 		return;
 
-	memcpy(sa.sa_data, mac, ETH_ALEN);
+	memcpy(addr.sa.sa_data, mac, ETH_ALEN);
 	if (!rtnl_trylock())
 		return;
-	if (!netif_running(dev) && dev_set_mac_address(dev, &sa, NULL))
+	if (!netif_running(dev) && dev_set_mac_address(dev, NB_MAC_ARG(&addr), NULL))
 		netdev_dbg(dev, "netlink: cannot adopt %pM\n", mac);
 	rtnl_unlock();
 }

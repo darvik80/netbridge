@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700" viewBox="0 0 1200 700">
+  <defs>
+    <marker id="arrowIn" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrowOut" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#16a34a"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="700" fill="#ffffff"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="40" y="46" font-size="28" font-weight="700" fill="#0f172a">
+      ESP32-C3 bridge: the pins it owns and the pins it offers
+    </text>
+    <text x="40" y="74" font-size="16" fill="#475569">
+      One transport is compiled in with NETLINK_TRANSPORT; the other group stays unconnected. Both halves are 3.3 V.
+    </text>
+
+    <!-- ================= host card ================= -->
+    <rect x="60" y="130" width="360" height="400" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <path d="M 60 144 Q 60 130 74 130 L 406 130 Q 420 130 420 144 L 420 186 L 60 186 Z" fill="#334155"/>
+    <text x="84" y="160" font-size="21" font-weight="700" fill="#ffffff">any netbridge host</text>
+    <text x="84" y="178" font-size="13" fill="#cbd5e1">STM32 · ESP32 · Linux</text>
+
+    <g font-size="17" font-weight="600" fill="#0f172a" text-anchor="end">
+      <text x="384" y="240">USART3 PB10 / PB11</text>
+      <text x="384" y="318">SPI2 PB12-PB14, PC3, PC0</text>
+      <text x="384" y="396">tty or serdev</text>
+      <text x="384" y="474">GND</text>
+    </g>
+    <g font-size="13" fill="#64748b" text-anchor="end">
+      <text x="384" y="260">the STM32 host on UART</text>
+      <text x="384" y="338">the STM32 host on SPI, slave</text>
+      <text x="384" y="416">linkd --uart /dev/ttyUSB0, or the device-tree</text>
+      <text x="384" y="436">node the module binds; spidev for a target</text>
+      <text x="384" y="494">common ground</text>
+    </g>
+
+    <!-- ================= bridge card ================= -->
+    <rect x="780" y="130" width="360" height="400" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <path d="M 780 144 Q 780 130 794 130 L 1126 130 Q 1140 130 1140 144 L 1140 186 L 780 186 Z" fill="#0e7490"/>
+    <text x="804" y="160" font-size="21" font-weight="700" fill="#ffffff">ESP32-C3 bridge</text>
+    <text x="804" y="178" font-size="13" fill="#cffafe">Wi-Fi STA · netbridge_esp32c3</text>
+
+    <text x="804" y="216" font-size="13" font-weight="700" fill="#0e7490">UART LINK</text>
+    <g font-size="17" font-weight="600" fill="#0f172a">
+      <text x="804" y="240">GPIO6 — RX</text>
+      <text x="804" y="292">GPIO7 — TX</text>
+    </g>
+    <g font-size="13" fill="#64748b">
+      <text x="804" y="258">UART1 RX, from the host TX</text>
+      <text x="804" y="310">UART1 TX, to the host RX</text>
+    </g>
+
+    <text x="804" y="352" font-size="13" font-weight="700" fill="#0e7490">SPI LINK (master)</text>
+    <g font-size="17" font-weight="600" fill="#0f172a">
+      <text x="804" y="376">GPIO4 · GPIO3 · GPIO2</text>
+      <text x="804" y="428">GPIO5 · GPIO10</text>
+    </g>
+    <g font-size="13" fill="#64748b">
+      <text x="804" y="394">SCK · MOSI · MISO, SPI2_HOST, mode 0, 5 MHz</text>
+      <text x="804" y="446">CS (one frame per 1024 bytes) · READY in</text>
+    </g>
+
+    <text x="804" y="488" font-size="13" font-weight="700" fill="#0e7490">POWER</text>
+    <g font-size="17" font-weight="600" fill="#0f172a">
+      <text x="1122" y="488" text-anchor="end">3V3 · GND</text>
+    </g>
+
+    <!-- ================= wires ================= -->
+    <line x1="420" y1="234" x2="772" y2="234" stroke="#2563eb" stroke-width="3"
+          marker-end="url(#arrowIn)"/>
+    <line x1="780" y1="286" x2="428" y2="286" stroke="#16a34a" stroke-width="3"
+          marker-end="url(#arrowOut)"/>
+    <text x="600" y="224" font-size="14" fill="#2563eb" text-anchor="middle">host TX → bridge RX</text>
+    <text x="600" y="276" font-size="14" fill="#16a34a" text-anchor="middle">bridge TX → host RX</text>
+
+    <line x1="420" y1="370" x2="772" y2="370" stroke="#2563eb" stroke-width="3"
+          marker-end="url(#arrowIn)"/>
+    <line x1="780" y1="422" x2="428" y2="422" stroke="#16a34a" stroke-width="3"
+          marker-end="url(#arrowOut)"/>
+    <text x="600" y="360" font-size="14" fill="#2563eb" text-anchor="middle">clock, MOSI, CS from here</text>
+    <text x="600" y="412" font-size="14" fill="#16a34a" text-anchor="middle">MISO and READY from the host</text>
+
+    <line x1="420" y1="468" x2="780" y2="468" stroke="#94a3b8" stroke-width="3"/>
+
+    <!-- ================= notes ================= -->
+    <rect x="60" y="556" width="1080" height="112" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+    <text x="76" y="578" font-size="14" fill="#334155">
+      <tspan x="76">The link pins are constants in uart_link.h and spi_link.h, not a menuconfig: the bridge is built for one board, so</tspan>
+      <tspan x="76" dy="17">moving a wire means rebuilding it. Console, log forwarding and flashing all stay on UART0 at 115200 bit/s.</tspan>
+    </text>
+    <text x="76" y="622" font-size="14" fill="#334155">
+      <tspan x="76">Without the READY wire the bridge still clocks a probe chunk every 500 ms, so an unwired pin costs latency rather</tspan>
+      <tspan x="76" dy="17">than the link. Give the module its own 3.3 V supply: a transmit burst is far heavier than an adapter pin.</tspan>
+    </text>
+  </g>
+</svg>

@@ -466,22 +466,34 @@ static void print_wifi(struct nlattr *const a[])
 /** @brief The picture the driver has of its own side of the link. */
 static void print_status(struct nlattr *const a[])
 {
-	char ifname[IFNAMSIZ] = "", mac[24] = "";
+	char ifname[IFNAMSIZ] = "", mac[24] = "", transport[8] = "", line[40] = "";
 	uint32_t fw = get_u32(a[NB_A_PEER_FW], 0);
+	uint32_t rate = get_u32(a[NB_A_BAUD], 0);
+	int spi;
 
 	get_str(a[NB_A_IFNAME], ifname, sizeof(ifname));
+	get_str(a[NB_A_TRANSPORT], transport, sizeof(transport));
 	put_mac(mac, sizeof(mac), a[NB_A_MAC]);
+	/* An older driver does not name its line, and the only one there was is UART. */
+	spi = transport[0] == 'S' || transport[0] == 's';
+	if (!transport[0])
+		strcpy(transport, "UART");
+
+	/* The bridge clocks an SPI target, so the host reports the transfer clock it is
+	 * sized for rather than a rate it could ever change. */
+	snprintf(line, sizeof(line), spi ? "%s %u Hz (fixed)" : "%s %u baud",
+		 transport, rate);
 
 	printf("%s: %s\n", ifname[0] ? ifname : "?",
 	       get_u8(a[NB_A_READY], 0) ? "link up" : "link down");
-	printf("  line   : %u baud, peer fw %u.%u.%u, credit %u, features:",
-	       get_u32(a[NB_A_BAUD], 0), (fw >> 16) & 0xFFu, (fw >> 8) & 0xFFu,
-	       fw & 0xFFu, get_u16(a[NB_A_TX_CREDIT], 0));
+	printf("  line   : %s, peer fw %u.%u.%u, credit %u, features:", line,
+	       (fw >> 16) & 0xFFu, (fw >> 8) & 0xFFu, fw & 0xFFu,
+	       get_u16(a[NB_A_TX_CREDIT], 0));
 	print_features(get_u16(a[NB_A_PEER_FEATURES], 0));
 	putchar('\n');
 	printf("  address: %s%s, auto baud %s\n", mac,
 	       get_u8(a[NB_A_FIXED_MAC], 0) ? " (from device tree)" : "",
-	       get_u8(a[NB_A_AUTO_BAUD], 0) ? "on" : "off");
+	       spi ? "n/a" : (get_u8(a[NB_A_AUTO_BAUD], 0) ? "on" : "off"));
 	printf("  counts : rx %u tx %u pong %u crc %u over %u fifo %u log %u stalls %u restarts %u\n",
 	       get_u32(a[NB_A_RX_FRAMES], 0), get_u32(a[NB_A_TX_FRAMES], 0),
 	       get_u32(a[NB_A_PONGS], 0), get_u32(a[NB_A_CRC_ERRORS], 0),

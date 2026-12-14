@@ -16,6 +16,27 @@
 obj-m := netbridge.o
 netbridge-objs := nb_codec.o nb_link.o nb_net.o nb_genl.o
 
+# The engine is shared and the bindings are not, so each one joins the module only when
+# the kernel it is built against carries that bus. A board wired for SPI therefore needs no
+# serial-dev controller at all, and one wired for the UART needs no SPI target support. The
+# target side of SPI, including the spi_target_abort() the teardown needs, is built under
+# CONFIG_SPI_SLAVE, not CONFIG_SPI.
+#
+# Each test also names the binding to the compiler, which is what netbridge.h keys its
+# prototypes on: the object list and the declarations cannot then disagree, as they would
+# with an IS_ENABLED() guard once the bus is a module option or CONFIG_ is passed on the
+# command line. A bus built as a module is deliberately left out, because netbridge can be
+# loaded before the bus that registers its devices.
+ifeq ($(CONFIG_SERIAL_DEV_BUS),y)
+netbridge-objs += nb_serdev.o
+ccflags-y += -DNB_UART_BINDING
+endif
+
+ifeq ($(CONFIG_SPI_SLAVE),y)
+netbridge-objs += nb_spi.o
+ccflags-y += -DNB_SPI_BINDING
+endif
+
 # The wire contract lives with the protocol definitions the firmware and the
 # userspace host share, so the module reads the same header instead of a copy.
 ccflags-y += -I$(src)/../../proto/netlink

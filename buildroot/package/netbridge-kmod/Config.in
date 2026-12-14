@@ -4,9 +4,10 @@ config BR2_PACKAGE_NETBRIDGE_KMOD
 	depends on !BR2_PACKAGE_NETBRIDGE_HOST
 	help
 	  netbridge, the Linux kernel host of a netlink bridge. The module
-	  binds one Ethernet interface (nb0) to the serdev UART described in
-	  the device tree and runs the netlink protocol engine in the kernel,
-	  so no daemon, no TAP and no bridge process owns the link.
+	  binds one Ethernet interface (nb0) to the line described in the device
+	  tree, a serdev UART or an SPI target, and runs the netlink protocol
+	  engine in the kernel, so no daemon, no TAP and no bridge process owns
+	  the link.
 
 	  Control reaches the driver through a generic netlink family, which
 	  the installed nbctl tool speaks: status, peer statistics, scan,
@@ -15,6 +16,11 @@ config BR2_PACKAGE_NETBRIDGE_KMOD
 	  Provisioning the bridge is the only step that needs the credentials,
 	  and nbctl reads the passphrase from the terminal, never from an
 	  argument.
+
+	  The UART line needs SERIAL_DEV_BUS with SERIAL_DEV_CTRL_TTYPORT, which
+	  this package turns on. An SPI line instead needs SPI_SLAVE built in, not
+	  as a module, and a controller that can be a target; the bridge owns clock
+	  and chip select, and the node under the controller is named slave.
 
 	  https://github.com/darvik80/netbridge
 

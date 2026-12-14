@@ -2,11 +2,11 @@
 #
 # netbridge: the Linux host of a netlink bridge.
 #
-# A board uses one of two hosts. The kernel module takes the UART that the device
-# tree describes and registers nb0 by itself, so loading it is the whole start; the
-# linkd daemon owns a tty or a spidev and creates a TAP, so it needs the options
-# below. The module wins when both are installed, because two hosts on one line
-# would each fight the other for the bridge.
+# A board uses one of two hosts. The kernel module takes the line that the device
+# tree describes, a serdev UART or an SPI target, and registers nb0 by itself, so
+# loading it is the whole start; the linkd daemon owns a tty or a spidev and creates
+# a TAP, so it needs the options below. The module wins when both are installed,
+# because two hosts on one line would each fight the other for the bridge.
 
 DAEMON=/usr/sbin/netbridge-linkd
 PIDFILE=/var/run/netbridge-linkd.pid

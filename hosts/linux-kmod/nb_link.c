@@ -2,21 +2,22 @@
 /**
  * @file nb_link.c
  * @brief netlink engine of the kernel host: handshake, credit windows,
- *        heartbeats, control requests and the UART baud ladder.
+ *        heartbeats, control requests and the baud ladder.
  *
  * The state machine mirrors hosts/linux/net/link_engine.cpp so the bridge cannot
  * tell a kernel host from the userspace daemon. Encoded frames wait in a slot ring
- * and are written to the UART by the work item, the only context allowed to sleep
- * or to change the line rate. The receive callback runs inside the tty flip-buffer
- * drain, so it never sleeps, never prints and never takes the RTNL: everything that
- * needs those is recorded in nb->state for the work item to apply.
+ * and are handed to the line by the work item, the only context allowed to sleep or
+ * to change the line rate. The line is reached only through &nb_phy_ops, so the same
+ * engine drives a serdev UART and an SPI target; a phy without a set_baud() simply
+ * has no ladder to walk. The receive callback runs in bus context, which is atomic
+ * for both transports, so it never sleeps, never prints and never takes the RTNL:
+ * everything that needs those is recorded in nb->state for the work item to apply.
  */
 
 #include <linux/delay.h>
 #include <linux/etherdevice.h>
 #include <linux/jiffies.h>
 #include <linux/netdevice.h>
-#include <linux/serdev.h>
 #include <linux/skbuff.h>
 #include <linux/string.h>
 
@@ -24,6 +25,7 @@
 
 static void nb_link_tick(struct nb_net *nb);
 static void nb_tx_drain(struct nb_net *nb);
+static int nb_set_baud(struct nb_net *nb, u32 rate);
 
 /* -------------------------------------------------------------------- transmit */
 
@@ -159,9 +161,10 @@ static void nb_handle_hello(struct nb_net *nb, const struct nb_frame *f)
 		__set_bit(NB_MISMATCH_LOG, &nb->state);
 		return;
 	}
-	/* The module only ever drives the UART, so a peer that advertises the other
-	 * physical link can never be talked to. */
-	if ((peer_features & NB_FEATURE_SPI) != 0u) {
+	/* The frames are the same on either line, so a disagreement about which one is
+	 * under the bridge is worth a warning rather than a refusal: it usually means a
+	 * cable moved, and the link still carries traffic. */
+	if (((peer_features & NB_FEATURE_SPI) != 0u) != nb->phy->spi) {
 		nb->mismatch_reason = 2u;
 		__set_bit(NB_MISMATCH_LOG, &nb->state);
 	}
@@ -210,8 +213,10 @@ static void nb_handle_hello_ack(struct nb_net *nb, const struct nb_frame *f)
 		__set_bit(NB_MISMATCH_LOG, &nb->state);
 		return;
 	}
-	if ((peer_features & NB_FEATURE_SPI) != 0u)
+	if (((peer_features & NB_FEATURE_SPI) != 0u) != nb->phy->spi) {
+		nb->mismatch_reason = 2u;
 		__set_bit(NB_MISMATCH_LOG, &nb->state);
+	}
 
 	nb->peer_features = peer_features;
 	nb->peer_proto_version = version;
@@ -316,8 +321,8 @@ static void nb_handle_log(struct nb_net *nb, const struct nb_frame *f)
  * @brief Deliver one bridged frame and refresh its credit.
  *
  * The payload lives in the decoder buffer, so it is copied into the skb before
- * the next bytes are fed. netif_rx() is safe here, which keeps the frame off any
- * hand-off queue between the tty drain and the network stack. Caller holds
+ * the next bytes are fed. netif_rx() is safe from the bus callback, which is atomic
+ * on both phyes, so the frame needs no hand-off queue of its own. Caller holds
  * nb->lock.
  */
 static void nb_handle_data(struct nb_net *nb, const struct nb_frame *f)
@@ -467,13 +472,16 @@ static void nb_link_down(struct nb_net *nb, const char *reason)
 	bool was_ready = test_bit(NB_READY, &nb->state);
 
 	nb_quiesce(nb);
-	serdev_device_write_flush(nb->sdev);
+	nb->phy->flush(nb);
 
-	if (nb->baud != NB_DEFAULT_BAUD &&
-	    serdev_device_set_baudrate(nb->sdev, NB_DEFAULT_BAUD) != NB_DEFAULT_BAUD)
-		netdev_warn(nb->netdev, "netlink: cannot return to %u baud\n",
-			    NB_DEFAULT_BAUD);
-	nb->baud = NB_DEFAULT_BAUD;
+	/* A phy with no rate to change never left its boot speed, so there is no ladder
+	 * position to park. */
+	if (nb->phy->set_baud) {
+		if (nb->baud != NB_DEFAULT_BAUD && nb_set_baud(nb, NB_DEFAULT_BAUD))
+			netdev_warn(nb->netdev, "netlink: cannot return to %u baud\n",
+				    NB_DEFAULT_BAUD);
+		nb->baud = NB_DEFAULT_BAUD;
+	}
 
 	spin_lock_irqsave(&nb->lock, irqf);
 	nb->wifi.up = false;
@@ -571,7 +579,27 @@ static void nb_link_tick(struct nb_net *nb)
 /* --------------------------------------------------------------------- tx drain */
 
 /**
- * @brief Hand queued frames to the UART, sleeping only on the device itself.
+ * @brief Count a drain pass where the line took nothing.
+ * @return true once the line has refused the engine often enough to stop the queue.
+ *
+ * Whether the phy said so to a room query or in the count of a write, the scheduler has
+ * the same problem, so the patience lives here rather than in the phy that reports it.
+ */
+static bool nb_line_stalled(struct nb_net *nb, unsigned int *stalls)
+{
+	++*stalls;
+	if (*stalls <= NB_DRAIN_STALLS)
+		return false;
+
+	netdev_warn(nb->netdev, "netlink: %s TX stalled\n", nb->phy->name);
+	if (!test_and_set_bit(NB_TX_XOFF, &nb->state))
+		netif_stop_queue(nb->netdev);
+
+	return true;
+}
+
+/**
+ * @brief Hand queued frames to the line, sleeping only on the device itself.
  *
  * The slot data is copied out before the lock drops so a concurrent producer
  * cannot rewrite bytes that are mid-write.
@@ -617,26 +645,18 @@ static void nb_tx_drain(struct nb_net *nb)
 		memcpy(nb->drain, slot->data + slot->off, n);
 		spin_unlock_irqrestore(&nb->lock, irqf);
 
-		room = serdev_device_write_room(nb->sdev);
-		if (room == 0u) {
-			if (++stalls > NB_DRAIN_STALLS) {
-				netdev_warn(nb->netdev, "netlink: UART TX stalled\n");
-				if (!test_and_set_bit(NB_TX_XOFF, &nb->state))
-					netif_stop_queue(nb->netdev);
-				return;
-			}
-			serdev_device_wait_until_sent(nb->sdev, HZ);
-			continue;
-		}
-		stalls = 0;
+		room = nb->phy->room(nb);
 		if (room < n)
 			n = room;
 
-		written = serdev_device_write_buf(nb->sdev, nb->drain, n);
+		written = nb->phy->write(nb, nb->drain, n);
 		if (written <= 0) {
-			serdev_device_wait_until_sent(nb->sdev, HZ);
+			if (nb_line_stalled(nb, &stalls))
+				return;
+			nb->phy->wait_idle(nb, HZ);
 			continue;
 		}
+		stalls = 0;
 
 		spin_lock_irqsave(&nb->lock, irqf);
 		/* tx_head may have moved under a link reset while this write slept, so
@@ -854,24 +874,27 @@ void nb_link_wifi_status(struct nb_net *nb, const u8 *body, size_t len)
 
 /* ------------------------------------------------------------------ baud ladder */
 
-/** @brief Ask the line for a rate and report whether it delivered exactly it. */
+/**
+ * @brief Ask the line for a rate and report whether it delivered exactly it.
+ *
+ * A phy with no set_baud() has one rate and nothing to probe, so that answer comes
+ * from here rather than from each caller.
+ */
 static int nb_set_baud(struct nb_net *nb, u32 rate)
 {
-	unsigned int got = serdev_device_set_baudrate(nb->sdev, rate);
+	if (!nb->phy->set_baud)
+		return -EOPNOTSUPP;
 
-	nb->baud = got;
-
-	return got == rate ? 0 : -ERANGE;
+	return nb->phy->set_baud(nb, rate);
 }
 
 /**
- * @brief Keep only the ladder tiers this UART can actually generate.
+ * @brief Keep only the ladder tiers this line can actually generate.
  *
  * The ladder rates are exact divisors of the bridge-side 42 MHz USART clock. A
  * 24 MHz Allwinner clock tops out a tier lower, and asking for a rate the serial
- * core clamps would leave the two ends speaking different speeds, so the return
- * value of serdev_device_set_baudrate() decides which tiers are usable before the
- * peer is involved at all.
+ * core clamps would leave the two ends speaking different speeds, so the rate the
+ * phy reports back decides which tiers are usable before the peer is involved.
  */
 static void nb_baud_tiers(struct nb_net *nb)
 {
@@ -1123,7 +1146,8 @@ done:
 
 /**
  * @brief Ask the scheduler to move the line to @p rate and wait for the outcome.
- * @return 0 once both ends run at the rate, a negative errno otherwise.
+ * @return 0 once both ends run at the rate, -EOPNOTSUPP on a line with no rate to
+ *	   change, another negative errno otherwise.
  */
 int nb_link_baud_request(struct nb_net *nb, u32 rate)
 {
@@ -1131,6 +1155,8 @@ int nb_link_baud_request(struct nb_net *nb, u32 rate)
 
 	if (nb_is_stopping(nb))
 		return -ENOLINK;
+	if (!nb->phy->set_baud)
+		return -EOPNOTSUPP;
 	if (!nb_is_link_baud(rate))
 		return -ERANGE;
 
@@ -1275,7 +1301,8 @@ static void nb_log_mismatch(struct nb_net *nb)
 
 	if (reason == 2u)
 		netdev_warn(nb->netdev,
-			    "netlink: peer is built for the SPI link, this driver uses the UART\n");
+			    "netlink: peer is on the %s link, this driver is on %s\n",
+			    nb->phy->spi ? "UART" : "SPI", nb->phy->name);
 	else
 		netdev_warn(nb->netdev, "netlink: peer version %u, expected %u\n",
 			    version, NB_VERSION);
@@ -1381,13 +1408,14 @@ void nb_link_reschedule(struct nb_net *nb)
  * @brief The delayed work body: effects, timers, rate ladder, then the line.
  *
  * Runs only in the module workqueue, the single context that may sleep, log or
- * touch the UART. nb_link_reschedule() requeues it with the next delay.
+ * touch the phy. nb_link_reschedule() requeues it with the next delay.
  */
 void nb_link_service(struct nb_net *nb)
 {
 	if (!test_bit(NB_TIERS_DONE, &nb->state)) {
 		__set_bit(NB_TIERS_DONE, &nb->state);
-		nb_baud_tiers(nb);
+		if (nb->phy->set_baud)
+			nb_baud_tiers(nb);
 	}
 
 	nb_apply_state(nb);

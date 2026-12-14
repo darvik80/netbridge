@@ -34,8 +34,13 @@ define NETBRIDGE_KMOD_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/hosts/linux-kmod/nbctl $(TARGET_DIR)/usr/bin/nbctl
 endef
 
-# The interface is bound to a serdev slave described in the device tree, which only
-# exists when the UART core registers its port as a serdev controller.
+# The UART line is bound to a serdev slave described in the device tree, which only
+# exists when the UART core registers its port as a serdev controller. A board that
+# carries the line over SPI instead needs SPI_SLAVE built in — the module is keyed on
+# =y, because SPI_SLAVE=m leaves spi_target_abort() out of the symbol table it is linked
+# against — and a target-capable controller, which belongs in its own fragment rather than
+# here: no master-only SoC gains anything from the target API, and the size-tuned images
+# feel the difference.
 NETBRIDGE_KMOD_LINUX_CONFIG_FIXUPS = \
 	$(call KCONFIG_ENABLE_OPT,CONFIG_SERIAL_DEV_BUS) \
 	$(call KCONFIG_ENABLE_OPT,CONFIG_SERIAL_DEV_CTRL_TTYPORT)

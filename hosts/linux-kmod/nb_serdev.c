@@ -36,11 +36,23 @@
 
 /* ------------------------------------------------------------------ line access */
 
+/**
+ * @brief Bytes the line can take without waiting.
+ *
+ * The serdev room query was removed in 6.15 with no in-tree user left. Nothing is lost
+ * by it here: tty_write() clamps the copy to the space it has and reports the shorter
+ * count, which the drain already treats as the line being busy, so a newer kernel is
+ * simply told that no write the engine can build is too large for the line.
+ */
 static size_t nb_uart_room(struct nb_net *nb)
 {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0)
+	return ARRAY_SIZE(nb->drain);
+#else
 	int room = serdev_device_write_room(nb->phy_priv);
 
 	return room > 0 ? (size_t)room : 0;
+#endif
 }
 
 static ssize_t nb_uart_write(struct nb_net *nb, const u8 *data, size_t len)

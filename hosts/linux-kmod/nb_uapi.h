@@ -74,6 +74,7 @@ enum nb_genl_attr {
 	NB_A_SCAN_COUNT,	/**< u32: access points in this reply. */
 	NB_A_OP,		/**< u8: enum nb_genl_wifi_op. */
 	NB_A_EVENT,		/**< u8: enum nb_genl_event. */
+	NB_A_TRANSPORT,		/**< string: the line under the engine, "uart" or "spi". */
 	__NB_A_MAX,
 };
 #define NB_A_MAX (__NB_A_MAX - 1)

@@ -195,6 +195,7 @@ static int nb_put_status(struct sk_buff *msg, struct nb_net *nb)
 	    nla_put_u8(msg, NB_A_AUTO_BAUD, nb->auto_baud ? 1u : 0u) ||
 	    nla_put_u8(msg, NB_A_NEEDS_PROVISION, needs_provision) ||
 	    nla_put_u8(msg, NB_A_REQ_PENDING, req_pending) ||
+	    nla_put_string(msg, NB_A_TRANSPORT, nb->phy->name) ||
 	    nla_put_u32(msg, NB_A_BAUD, baud) ||
 	    nla_put_u32(msg, NB_A_PEER_FW, peer_fw) ||
 	    nla_put_u16(msg, NB_A_PEER_FEATURES, peer_features) ||
