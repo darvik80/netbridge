@@ -86,6 +86,17 @@ void Bw16Link::hook_netif() noexcept
     // The AmebaD stack wires wlan0 to tcpip_input once in its init thread and
     // never touches it again, so a single hook survives every re-association.
     xnetif[0].input = &Bw16Link::s_eth_input;
+
+    // LwIP_Init() gives wlan0 a static 192.168.1.80, and the driver RX path
+    // (netif_is_valid_IP in rltk_netif_rx) silently drops every IPv4 frame
+    // whose destination is not that address. A transparent bridge must not own
+    // an IP: 0.0.0.0 disables the check, so all IPv4 traffic reaches the hook.
+    ip4_addr_t any;
+    IP4_ADDR(&any, 0, 0, 0, 0);
+    netif_set_ipaddr(&xnetif[0], &any);
+    netif_set_netmask(&xnetif[0], &any);
+    netif_set_gw(&xnetif[0], &any);
+
     hooked_ = true;
     printf("[bw16] bridged RX on wlan0\n");
 }
@@ -219,7 +230,8 @@ void Bw16Link::handle_bridge_data(const uint8_t* p, uint16_t len) noexcept
     struct eth_drv_sg sg;
     sg.buf = reinterpret_cast<unsigned int>(const_cast<uint8_t*>(p));
     sg.len = len;
-    if (rltk_wlan_send(0, &sg, 1, len) != RTW_SUCCESS) ++wifi_drops_;
+    const int rc = rltk_wlan_send(0, &sg, 1, len);
+    if (rc != RTW_SUCCESS) ++wifi_drops_;
 }
 
 void Bw16Link::handle_hello(const uint8_t* p, uint16_t len) noexcept

@@ -244,8 +244,8 @@ void Bw16Wifi::attempt_connect() noexcept
 
     printf("[bw16] joining %s (security 0x%lx)\n", ssid,
            static_cast<unsigned long>(security_));
-    const int rc = wifi_connect(ssid, static_cast<rtw_security_t>(security_), pass,
-                                sl, pl, 0, nullptr);
+    const int rc = wifi_connect(ssid, static_cast<rtw_security_t>(security_), pass, sl, pl, 0,
+                                nullptr);
     const int err = rc == RTW_SUCCESS ? 0 : wifi_get_last_error();
 
     taskENTER_CRITICAL();
@@ -260,11 +260,15 @@ void Bw16Wifi::attempt_connect() noexcept
     taskEXIT_CRITICAL();
 
     if (rc == RTW_SUCCESS) {
-        // The bridge must not let the AP buffer unicast in PS queues: on some
-        // mesh nodes those frames are never fetched, which shows up as silent
-        // one-way loss while broadcasts and router replies still flow.
+        // A bridge must not enter PS: buffered downlink would stall forwarding
+        // until the next DTIM instead of being relayed immediately.
         const int ps = wifi_disable_powersave();
-        printf("[bw16] joined %s (powersave off rc %d)\n", ssid, ps);
+        unsigned char ap_mac[6] = {};
+        int ch = 0;
+        (void)wifi_get_ap_bssid(ap_mac);
+        (void)wifi_get_channel(&ch);
+        printf("[bw16] joined %s ch %d bssid %02x:%02x:%02x:%02x:%02x:%02x (powersave off rc %d)\n",
+               ssid, ch, ap_mac[0], ap_mac[1], ap_mac[2], ap_mac[3], ap_mac[4], ap_mac[5], ps);
     } else {
         printf("[bw16] join %s failed (rc %d, reason %d), retry in %lu ms\n", ssid, rc, err,
                static_cast<unsigned long>(kRetryMs));
