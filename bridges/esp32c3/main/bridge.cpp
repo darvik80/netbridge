@@ -1,0 +1,718 @@
+#include "bridge.h"
+
+#include <cstring>
+
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_private/wifi.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "log_forward.h"
+#include "link.h"
+#include "wifi_sta.h"
+
+namespace {
+
+constexpr const char* kTag = "netlink";
+constexpr uint8_t     kFwMajor = 0;
+constexpr uint8_t     kFwMinor = 2;
+constexpr uint8_t     kFwPatch = 0;
+
+Bridge* g_bridge = nullptr;
+
+uint32_t now_ms() noexcept
+{
+    return static_cast<uint32_t>(esp_timer_get_time() / 1000);
+}
+
+} // namespace
+
+void Bridge::init(Link* link, WifiSta* wifi) noexcept
+{
+    link_ = link;
+    wifi_ = wifi;
+    g_bridge = this;
+
+    decoder_.set_handler(&Bridge::s_on_frame, this);
+    decoder_.reset();
+
+    free_q_ = xQueueCreateStatic(kPoolFrames, sizeof(uint8_t), free_q_store_, &free_q_buf_);
+    ready_q_ = xQueueCreateStatic(kPoolFrames, sizeof(uint8_t), ready_q_store_, &ready_q_buf_);
+    for (uint8_t i = 0; i < kPoolFrames; ++i) xQueueSend(free_q_, &i, 0);
+
+    hook_sta_rx();
+    const uint32_t now = now_ms();
+    last_rx_ms_ = now;
+    last_ping_ms_ = now;
+    last_wifi_poll_ms_ = now;
+}
+
+[[noreturn]] void Bridge::run() noexcept
+{
+    for (;;) {
+        pump_uart();
+        drain_wifi_rx();
+
+        const uint32_t now = now_ms();
+        poll_wifi(now);
+        timers(now);
+        drain_logs();
+
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+}
+
+void Bridge::log_line(const char* text, size_t len) noexcept
+{
+    if (!ready_ || !text || len == 0) return;
+    if (len > kLogTextMax) len = kLogTextMax;
+    uint8_t body[kLogTextMax + 1];
+    body[0] = 2;   // info
+    std::memcpy(body + 1, text, len);
+    send_frame(netlink::FrameType::Log, netlink::Chan::Log, 0, 0, body,
+               static_cast<uint16_t>(len + 1));
+}
+
+void Bridge::pump_uart() noexcept
+{
+    link_->poll();
+    for (;;) {
+        uint8_t buf[512];
+        const size_t n = link_->read(buf, sizeof buf);
+        if (n == 0) break;
+        decoder_.feed(buf, n);
+    }
+}
+
+void Bridge::drain_wifi_rx() noexcept
+{
+    uint8_t idx = 0;
+    while (xQueueReceive(ready_q_, &idx, 0) == pdTRUE) {
+        const PoolSlot& slot = pool_[idx];
+        (void)send_data(slot.data, slot.len);
+        xQueueSend(free_q_, &idx, 0);
+    }
+}
+
+void Bridge::poll_wifi(uint32_t now) noexcept
+{
+    if (now - last_wifi_poll_ms_ < 100u) return;
+    last_wifi_poll_ms_ = now;
+
+    const WifiSta::Snapshot s = wifi_->snapshot();
+    const bool up = s.state == netlink::WifiState::Connected;
+    if (up != wifi_up_) {
+        wifi_up_ = up;
+        wifi_reason_ = s.last_reason;
+        if (up) hook_sta_rx();
+    }
+
+    if (ready_ && wifi_reported_ != wifi_up_) {
+        report_wifi(wifi_up_, wifi_reason_);
+        wifi_reported_ = wifi_up_;
+    }
+
+    if (s.configured && !up && now - last_reconnect_ms_ >= kReconnectMs) {
+        last_reconnect_ms_ = now;
+        wifi_->connect();
+    }
+}
+
+void Bridge::timers(uint32_t now) noexcept
+{
+    if (ready_) {
+        if (now - last_rx_ms_ >= kSilenceMs) {
+            ESP_LOGW(kTag, "STM32 silent, dropping the link");
+            reset_link(true);
+            return;
+        }
+        if (now - last_ping_ms_ >= kPingPeriodMs) {
+            last_ping_ms_ = now;
+            last_ping_token_ = static_cast<uint32_t>(esp_timer_get_time());
+            uint8_t token[4];
+            netlink::put_u32(token, last_ping_token_);
+            send_frame(netlink::FrameType::Ping, netlink::Chan::Control, 0, 0, token, 4);
+        }
+        if (now - last_window_ms_ >= kWindowRefreshMs) {
+            last_window_ms_ = now;
+            rx_allowance_ = netlink::kRxWindowBytes;
+            send_window(rx_allowance_);
+        }
+        return;
+    }
+
+    if constexpr (Link::kRateSwitchable) {
+        if (link_->baud() != netlink::kDefaultBaud && now - baud_set_ms_ >= kBaudGraceMs) {
+            ESP_LOGW(kTag, "no handshake at %lu bit/s, back to %lu",
+                     static_cast<unsigned long>(link_->baud()),
+                     static_cast<unsigned long>(netlink::kDefaultBaud));
+            link_->set_baud(netlink::kDefaultBaud);
+            decoder_.reset();
+            baud_set_ms_ = now;
+            last_hello_ms_ = 0;
+        }
+    }
+    if (now - last_hello_ms_ >= kHelloPeriodMs) send_hello();
+}
+
+void Bridge::drain_logs() noexcept
+{
+    log_forward_pump();
+}
+
+void Bridge::handle_frame(const netlink::FrameView& f) noexcept
+{
+    last_rx_ms_ = now_ms();
+
+    switch (f.type) {
+    case netlink::FrameType::Hello:
+        handle_hello(f.payload, f.len);
+        break;
+    case netlink::FrameType::HelloAck:
+        handle_hello_ack(f.payload, f.len);
+        break;
+    case netlink::FrameType::Data:
+        if (f.chan == static_cast<uint8_t>(netlink::Chan::Data)) handle_bridge_data(f.payload, f.len);
+        break;
+    case netlink::FrameType::Window:
+        if (f.len >= 2) {
+            tx_credit_ = netlink::get_u16(f.payload);
+            ++windows_;
+        }
+        break;
+    case netlink::FrameType::Ping:
+        send_pong(f.req_id, f.payload, f.len);
+        break;
+    case netlink::FrameType::Pong:
+        if (f.len >= 4) {
+            const uint32_t token = netlink::get_u32(f.payload);
+            if (token == last_ping_token_) {
+                rtt_us_ = static_cast<uint32_t>(esp_timer_get_time()) - token;
+            }
+        }
+        break;
+    case netlink::FrameType::Reset:
+        reset_link(true);
+        send_hello();
+        break;
+    case netlink::FrameType::Baud:
+        handle_baud(f);
+        break;
+    case netlink::FrameType::Req:
+        if (ready_) handle_req(f);
+        break;
+    default:
+        break;
+    }
+}
+
+void Bridge::handle_hello(const uint8_t* p, uint16_t len) noexcept
+{
+    if (len < sizeof(netlink::Hello)) return;
+    netlink::Hello hello{};
+    std::memcpy(&hello, p, sizeof hello);
+    if (hello.version != netlink::kVersion) return;
+    if (((hello.features & netlink::kFeatureSpi) != 0) != (NETLINK_TRANSPORT_SPI != 0) &&
+        !peer_mismatch_logged_) {
+        peer_mismatch_logged_ = true;
+        ESP_LOGW(kTag, "STM32 is built for the other physical link, this bridge uses %s",
+                 Link::name());
+    }
+
+    netlink::HelloAck ack{};
+    ack.version    = netlink::kVersion;
+    ack.max_frame  = netlink::kDefaultMaxFrame;
+    ack.features   = kFeatures;
+    ack.fw_major   = kFwMajor;
+    ack.fw_minor   = kFwMinor;
+    ack.fw_patch   = kFwPatch;
+    ack.reset_reason = static_cast<uint8_t>(esp_reset_reason());
+    ack.needs_provisioning = wifi_->configured() ? 0u : 1u;
+    send_frame(netlink::FrameType::HelloAck, netlink::Chan::Control, 0, 0,
+               reinterpret_cast<const uint8_t*>(&ack), sizeof ack);
+
+    if (!ready_) enter_ready();
+}
+
+void Bridge::handle_hello_ack(const uint8_t* p, uint16_t len) noexcept
+{
+    if (len < sizeof(netlink::HelloAck)) return;
+    netlink::HelloAck ack{};
+    std::memcpy(&ack, p, sizeof ack);
+    if (ack.version != netlink::kVersion) return;
+    if (((ack.features & netlink::kFeatureSpi) != 0) != (NETLINK_TRANSPORT_SPI != 0) &&
+        !peer_mismatch_logged_) {
+        peer_mismatch_logged_ = true;
+        ESP_LOGW(kTag, "STM32 is built for the other physical link, this bridge uses %s",
+                 Link::name());
+    }
+    if (!ready_) enter_ready();
+}
+
+void Bridge::handle_bridge_data(const uint8_t* p, uint16_t len) noexcept
+{
+    if (len == 0 || len > kMaxBridgeFrame) return;
+
+    ++frames_;
+    rx_bytes_ += len;
+    rx_allowance_ = static_cast<uint16_t>(rx_allowance_ > len ? rx_allowance_ - len : 0u);
+    if (rx_allowance_ <= netlink::kRxWindowBytes / 2u) {
+        rx_allowance_ = netlink::kRxWindowBytes;
+        send_window(rx_allowance_);
+    }
+
+    if (ota_active_) {
+        ota_write(p, len);
+        return;
+    }
+    if (esp_wifi_internal_tx(WIFI_IF_STA, const_cast<uint8_t*>(p), len) != ESP_OK) ++wifi_drops_;
+}
+
+void Bridge::handle_req(const netlink::FrameView& f) noexcept
+{
+    if (f.len < 1) {
+        reply(f.req_id, netlink::Status::Invalid, nullptr, 0);
+        return;
+    }
+    const auto op = static_cast<netlink::CtrlOp>(f.payload[0]);
+    const uint8_t* body = f.payload + 1;
+    const uint16_t blen = static_cast<uint16_t>(f.len - 1);
+
+    switch (op) {
+    case netlink::CtrlOp::WifiConfig:
+        op_wifi_config(f.req_id, body, blen);
+        break;
+    case netlink::CtrlOp::WifiConnect:
+        if (!wifi_->configured()) {
+            reply(f.req_id, netlink::Status::Invalid, nullptr, 0);
+        } else {
+            wifi_->connect();
+            reply(f.req_id, netlink::Status::Ok, nullptr, 0);
+        }
+        break;
+    case netlink::CtrlOp::WifiDisconnect:
+        wifi_->disconnect();
+        reply(f.req_id, netlink::Status::Ok, nullptr, 0);
+        break;
+    case netlink::CtrlOp::WifiStatus:
+        op_wifi_status(f.req_id);
+        break;
+    case netlink::CtrlOp::WifiScan:
+        op_wifi_scan(f.req_id);
+        break;
+    case netlink::CtrlOp::Stats:
+        op_stats(f.req_id);
+        break;
+    case netlink::CtrlOp::OtaBegin:
+        op_ota_begin(f.req_id, body, blen);
+        break;
+    case netlink::CtrlOp::OtaEnd:
+        op_ota_end(f.req_id);
+        break;
+    case netlink::CtrlOp::OtaAbort:
+        op_ota_abort(f.req_id);
+        break;
+    case netlink::CtrlOp::IfInfo:
+        op_if_info(f.req_id);
+        break;
+    default:
+        reply(f.req_id, netlink::Status::Unsupported, nullptr, 0);
+        break;
+    }
+}
+
+void Bridge::handle_baud(const netlink::FrameView& f) noexcept
+{
+    if constexpr (!Link::kRateSwitchable) {
+        reply(f.req_id, netlink::Status::Unsupported, nullptr, 0);
+        return;
+    }
+    if (f.len < 5) {
+        reply(f.req_id, netlink::Status::Invalid, nullptr, 0);
+        return;
+    }
+    const uint32_t rate = netlink::get_u32(f.payload + 1);
+    if (!netlink::is_link_baud(rate)) {
+        reply(f.req_id, netlink::Status::Unsupported, nullptr, 0);
+        return;
+    }
+
+    reply(f.req_id, netlink::Status::Ok, nullptr, 0);
+    vTaskDelay(pdMS_TO_TICKS(20));   // let the response clear the peer's RX
+
+    ready_ = false;
+    decoder_.reset();
+    link_->set_baud(rate);
+    baud_set_ms_ = now_ms();
+    last_hello_ms_ = 0;
+    wifi_reported_ = !wifi_up_;
+    send_hello();
+}
+
+void Bridge::enter_ready() noexcept
+{
+    ready_ = true;
+    last_ping_ms_ = now_ms();
+    last_window_ms_ = last_ping_ms_;
+    tx_credit_ = netlink::kRxWindowBytes;
+    rx_allowance_ = netlink::kRxWindowBytes;
+    send_window(rx_allowance_);
+    wifi_reported_ = !wifi_up_;
+    if (wifi_up_) hook_sta_rx();
+    ESP_LOGI(kTag, "link ready (%s, %lu bit/s)", Link::name(),
+             static_cast<unsigned long>(link_->baud()));
+    ESP_LOGI(kTag, "free heap %lu bytes (min %lu)",
+             static_cast<unsigned long>(esp_get_free_heap_size()),
+             static_cast<unsigned long>(esp_get_minimum_free_heap_size()));
+}
+
+void Bridge::hook_sta_rx() noexcept
+{
+    // esp_netif reclaims the STA receive callback on every connect event, so
+    // the bridge has to re-hook after each association.
+    if (esp_wifi_internal_reg_rxcb(WIFI_IF_STA, &Bridge::s_wifi_rx) != ESP_OK) {
+        ESP_LOGW(kTag, "cannot re-hook the STA receive path");
+    }
+}
+
+void Bridge::reset_link(bool switch_to_default_baud) noexcept
+{
+    ready_ = false;
+    ++resets_;
+    tx_credit_ = netlink::kRxWindowBytes;
+    rx_allowance_ = netlink::kRxWindowBytes;
+    decoder_.reset();
+    wifi_reported_ = !wifi_up_;
+    last_hello_ms_ = 0;
+    if (ota_active_) ota_fail();
+    if (switch_to_default_baud && Link::kRateSwitchable &&
+        link_->baud() != netlink::kDefaultBaud) {
+        link_->set_baud(netlink::kDefaultBaud);
+        baud_set_ms_ = now_ms();
+    }
+}
+
+void Bridge::report_wifi(bool up, uint8_t reason) noexcept
+{
+    uint8_t body[1 + sizeof(netlink::EvtUp)] = {};
+    if (up) {
+        const WifiSta::Snapshot s = wifi_->snapshot();
+        netlink::EvtUp e{};
+        e.rssi = s.rssi;
+        e.channel = s.channel;
+        std::memcpy(e.bssid, s.bssid, sizeof e.bssid);
+        e.ssid_len = s.ssid_len;
+        std::memcpy(e.ssid, s.ssid, s.ssid_len);
+        esp_wifi_get_mac(WIFI_IF_STA, e.sta_mac);
+        body[0] = static_cast<uint8_t>(netlink::Evt::Up);
+        std::memcpy(body + 1, &e, sizeof e);
+        send_frame(netlink::FrameType::Evt, netlink::Chan::Control, 0, 0, body,
+                   static_cast<uint16_t>(1 + sizeof e));
+    } else {
+        body[0] = static_cast<uint8_t>(netlink::Evt::Down);
+        body[1] = reason;
+        send_frame(netlink::FrameType::Evt, netlink::Chan::Control, 0, 0, body, 2);
+    }
+}
+
+bool Bridge::send_frame(netlink::FrameType type, netlink::Chan chan, uint8_t flags,
+                        uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept
+{
+    if (len > netlink::kMaxPayload) return false;
+    const size_t n = netlink::encode_frame(type, static_cast<uint8_t>(chan), flags, req_id,
+                                           payload, len, tx_buf_, sizeof tx_buf_);
+    if (n == 0) return false;
+    return link_->write(tx_buf_, n);
+}
+
+void Bridge::send_hello() noexcept
+{
+    last_hello_ms_ = now_ms();
+    netlink::Hello hello{};
+    hello.version = netlink::kVersion;
+    hello.max_frame = netlink::kDefaultMaxFrame;
+    hello.features = kFeatures;
+    send_frame(netlink::FrameType::Hello, netlink::Chan::Control, 0, 0,
+               reinterpret_cast<const uint8_t*>(&hello), sizeof hello);
+}
+
+void Bridge::send_window(uint16_t bytes) noexcept
+{
+    uint8_t p[2];
+    netlink::put_u16(p, bytes);
+    ++windows_;
+    send_frame(netlink::FrameType::Window, netlink::Chan::Control, 0, 0, p, sizeof p);
+}
+
+void Bridge::send_pong(uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept
+{
+    send_frame(netlink::FrameType::Pong, netlink::Chan::Control, 0, req_id, payload, len);
+}
+
+void Bridge::reply(uint16_t req_id, netlink::Status st,
+                   const uint8_t* data, uint16_t len) noexcept
+{
+    if (len > netlink::kMaxPayload - 1) len = netlink::kMaxPayload - 1;
+    static uint8_t body[netlink::kMaxPayload];
+    body[0] = static_cast<uint8_t>(st);
+    if (len > 0 && data) std::memcpy(body + 1, data, len);
+    send_frame(netlink::FrameType::Resp, netlink::Chan::Control, 0, req_id, body,
+               static_cast<uint16_t>(len + 1));
+}
+
+bool Bridge::wait_tx_credit(uint16_t bytes) noexcept
+{
+    const uint32_t start = now_ms();
+    while (tx_credit_ < bytes) {
+        if (!ready_) return false;
+        pump_uart();
+        if (now_ms() - start >= 500u) return false;
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    return true;
+}
+
+bool Bridge::send_data(const uint8_t* data, uint16_t len) noexcept
+{
+    if (!ready_ || !data || len == 0 || len > netlink::kMaxPayload) return false;
+    if (!wait_tx_credit(len)) return false;
+    tx_credit_ = static_cast<uint16_t>(tx_credit_ - len);
+    tx_bytes_ += len;
+    return send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, 0, data, len);
+}
+
+void Bridge::op_wifi_config(uint16_t req_id, const uint8_t* body, uint16_t len) noexcept
+{
+    if (len < 2) {
+        reply(req_id, netlink::Status::Invalid, nullptr, 0);
+        return;
+    }
+    const uint8_t ssid_len = body[0];
+    if (ssid_len == 0 || ssid_len > 32 || len < 2u + ssid_len) {
+        reply(req_id, netlink::Status::Invalid, nullptr, 0);
+        return;
+    }
+    const uint8_t pass_len = body[1 + ssid_len];
+    if (pass_len > 64 || len < 3u + ssid_len + pass_len) {
+        reply(req_id, netlink::Status::Invalid, nullptr, 0);
+        return;
+    }
+    const uint8_t flags = body[2 + ssid_len + pass_len];
+
+    char ssid[33];
+    char pass[65];
+    std::memcpy(ssid, body + 1, ssid_len);
+    ssid[ssid_len] = '\0';
+    if (pass_len > 0) std::memcpy(pass, body + 2 + ssid_len, pass_len);
+    pass[pass_len] = '\0';
+
+    const bool ok = wifi_->configure(ssid, pass_len > 0 ? pass : "", (flags & netlink::kWifiSave) != 0);
+    reply(req_id, ok ? netlink::Status::Ok : netlink::Status::Invalid, nullptr, 0);
+}
+
+void Bridge::op_wifi_status(uint16_t req_id) noexcept
+{
+    const WifiSta::Snapshot s = wifi_->snapshot();
+    netlink::WifiStatusReply r{};
+    r.state = static_cast<uint8_t>(s.state);
+    r.rssi = s.rssi;
+    uint8_t gw[16], mask[16];
+    wifi_->ifinfo(r.ip, gw, mask);
+    r.ssid_len = s.ssid_len;
+    std::memcpy(r.ssid, s.ssid, s.ssid_len);
+    std::memcpy(r.bssid, s.bssid, sizeof r.bssid);
+    reply(req_id, netlink::Status::Ok, reinterpret_cast<const uint8_t*>(&r), sizeof r);
+}
+
+void Bridge::op_wifi_scan(uint16_t req_id) noexcept
+{
+    static wifi_ap_record_t recs[16];
+    uint16_t count = 16;
+
+    wifi_scan_config_t cfg = {};
+    cfg.show_hidden = true;
+    if (esp_wifi_scan_start(&cfg, true) != ESP_OK ||
+        esp_wifi_scan_get_ap_records(&count, recs) != ESP_OK) {
+        reply(req_id, netlink::Status::Busy, nullptr, 0);
+        return;
+    }
+
+    uint8_t out[1 + 16 * (2 + 32)] = {};
+    size_t pos = 1;
+    uint8_t used = 0;
+    for (uint16_t i = 0; i < count && used < 16; ++i) {
+        const char* ssid = reinterpret_cast<const char*>(recs[i].ssid);
+        size_t n = 0;
+        while (n < 32 && ssid[n] != '\0') ++n;
+        out[pos++] = static_cast<uint8_t>(recs[i].rssi);
+        out[pos++] = static_cast<uint8_t>(n);
+        std::memcpy(out + pos, recs[i].ssid, n);
+        pos += n;
+        ++used;
+    }
+    out[0] = used;
+    reply(req_id, netlink::Status::Ok, out, static_cast<uint16_t>(pos));
+}
+
+void Bridge::op_stats(uint16_t req_id) noexcept
+{
+    netlink::LinkStats st{};
+    st.frames     = frames_;
+    st.crc_errors = decoder_.crc_errors();
+    st.oversize   = decoder_.oversize();
+    st.rx_bytes   = rx_bytes_;
+    st.tx_bytes   = tx_bytes_;
+    st.windows    = windows_;
+    st.resets     = resets_;
+    st.rtt_us     = rtt_us_;
+    st.uptime_s   = static_cast<uint32_t>(esp_timer_get_time() / 1000000);
+    st.tx_credit  = tx_credit_;
+    st.heap_free  = esp_get_free_heap_size();
+    st.heap_min_free = esp_get_minimum_free_heap_size();
+    reply(req_id, netlink::Status::Ok, reinterpret_cast<const uint8_t*>(&st), sizeof st);
+}
+
+void Bridge::op_if_info(uint16_t req_id) noexcept
+{
+    const WifiSta::Snapshot s = wifi_->snapshot();
+    netlink::IfInfoReply r{};
+    r.state = static_cast<uint8_t>(s.state);
+    wifi_->ifinfo(r.ip, r.gw, r.netmask);
+    reply(req_id, netlink::Status::Ok, reinterpret_cast<const uint8_t*>(&r), sizeof r);
+}
+
+void Bridge::op_ota_begin(uint16_t req_id, const uint8_t* body, uint16_t len) noexcept
+{
+    if (ota_active_) {
+        reply(req_id, netlink::Status::Busy, nullptr, 0);
+        return;
+    }
+    if (len < sizeof(netlink::OtaBegin)) {
+        reply(req_id, netlink::Status::Invalid, nullptr, 0);
+        return;
+    }
+    netlink::OtaBegin begin{};
+    std::memcpy(&begin, body, sizeof begin);
+    if (begin.size == 0) {
+        reply(req_id, netlink::Status::Invalid, nullptr, 0);
+        return;
+    }
+    ota_part_ = esp_ota_get_next_update_partition(nullptr);
+    if (!ota_part_ || begin.size > ota_part_->size) {
+        reply(req_id, netlink::Status::Invalid, nullptr, 0);
+        return;
+    }
+    ota_handle_ = 0;
+    const esp_err_t e = esp_ota_begin(ota_part_, begin.size, &ota_handle_);
+    if (e != ESP_OK) {
+        reply(req_id, e == ESP_ERR_NO_MEM ? netlink::Status::NoMemory : netlink::Status::BadImage,
+              nullptr, 0);
+        return;
+    }
+
+    ota_size_ = begin.size;
+    ota_written_ = 0;
+    std::memcpy(ota_sha_expected_, begin.sha256, sizeof ota_sha_expected_);
+    mbedtls_sha256_init(&ota_sha_);
+    mbedtls_sha256_starts(&ota_sha_, 0);
+    ota_active_ = true;
+    reply(req_id, netlink::Status::Ok, nullptr, 0);
+    ESP_LOGI(kTag, "OTA started: %lu bytes", static_cast<unsigned long>(begin.size));
+}
+
+void Bridge::ota_write(const uint8_t* data, uint16_t len) noexcept
+{
+    if (ota_written_ + len > ota_size_ ||
+        esp_ota_write(ota_handle_, data, len) != ESP_OK) {
+        ota_fail();
+        return;
+    }
+    mbedtls_sha256_update(&ota_sha_, data, len);
+    ota_written_ += len;
+}
+
+void Bridge::op_ota_end(uint16_t req_id) noexcept
+{
+    if (!ota_active_) {
+        reply(req_id, netlink::Status::BadState, nullptr, 0);
+        return;
+    }
+    if (ota_written_ != ota_size_) {
+        ota_fail();
+        reply(req_id, netlink::Status::BadImage, nullptr, 0);
+        return;
+    }
+
+    uint8_t digest[32];
+    mbedtls_sha256_finish(&ota_sha_, digest);
+    mbedtls_sha256_free(&ota_sha_);
+    if (std::memcmp(digest, ota_sha_expected_, sizeof digest) != 0) {
+        ota_fail();
+        reply(req_id, netlink::Status::BadImage, nullptr, 0);
+        return;
+    }
+
+    esp_err_t e = esp_ota_end(ota_handle_);
+    ota_active_ = false;
+    if (e != ESP_OK) {
+        reply(req_id, netlink::Status::BadImage, nullptr, 0);
+        return;
+    }
+    if (esp_ota_set_boot_partition(ota_part_) != ESP_OK) {
+        reply(req_id, netlink::Status::BadImage, nullptr, 0);
+        return;
+    }
+
+    reply(req_id, netlink::Status::Ok, nullptr, 0);
+    ESP_LOGI(kTag, "OTA verified, restarting into the new image");
+    vTaskDelay(pdMS_TO_TICKS(200));
+    esp_restart();
+}
+
+void Bridge::op_ota_abort(uint16_t req_id) noexcept
+{
+    if (ota_active_) ota_fail();
+    reply(req_id, netlink::Status::Ok, nullptr, 0);
+}
+
+void Bridge::ota_fail() noexcept
+{
+    if (!ota_active_) return;
+    esp_ota_abort(ota_handle_);
+    ota_active_ = false;
+    mbedtls_sha256_free(&ota_sha_);
+    ESP_LOGW(kTag, "OTA aborted after %lu bytes", static_cast<unsigned long>(ota_written_));
+}
+
+void Bridge::s_on_frame(const netlink::FrameView& f, void* ctx) noexcept
+{
+    static_cast<Bridge*>(ctx)->handle_frame(f);
+}
+
+esp_err_t Bridge::s_wifi_rx(void* buffer, uint16_t len, void* eb) noexcept
+{
+    Bridge* b = g_bridge;
+    esp_err_t rc = ESP_OK;
+
+    if (!b || !buffer || len == 0 || len > kMaxBridgeFrame) {
+        rc = ESP_FAIL;
+    } else {
+        uint8_t idx = 0;
+        if (xQueueReceive(b->free_q_, &idx, 0) == pdTRUE) {
+            b->pool_[idx].len = len;
+            std::memcpy(b->pool_[idx].data, buffer, len);
+            if (xQueueSend(b->ready_q_, &idx, 0) != pdTRUE) {
+                xQueueSend(b->free_q_, &idx, 0);
+                ++b->wifi_drops_;
+            }
+        } else {
+            ++b->wifi_drops_;
+        }
+    }
+
+    esp_wifi_internal_free_rx_buffer(eb);
+    return rc;
+}
