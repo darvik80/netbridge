@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include <linux/genetlink.h>
+#include <linux/if_ether.h>
 #include <linux/netlink.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -441,7 +442,7 @@ static void print_features(uint16_t f)
 		fputs(" spi", stdout);
 }
 
-static void print_wifi(const struct nlattr **a)
+static void print_wifi(struct nlattr *const a[])
 {
 	char ssid[40] = "", ip[24] = "", bssid[24] = "";
 	uint8_t st = get_u8(a[NB_A_WIFI_STATE], NB_WIFI_UNCONFIGURED);
@@ -463,7 +464,7 @@ static void print_wifi(const struct nlattr **a)
 }
 
 /** @brief The picture the driver has of its own side of the link. */
-static void print_status(const struct nlattr **a)
+static void print_status(struct nlattr *const a[])
 {
 	char ifname[IFNAMSIZ] = "", mac[24] = "";
 	uint32_t fw = get_u32(a[NB_A_PEER_FW], 0);
@@ -511,7 +512,7 @@ static void print_peer_stats(const struct nlattr *nla)
 	       st.rtt_us, st.uptime_s, st.tx_credit, st.heap_free, st.heap_min_free);
 }
 
-static void print_event(const struct nlattr **a)
+static void print_event(struct nlattr *const a[])
 {
 	static const char *const names[] = {
 		[NB_GENL_EVENT_LINK_UP] = "link up",
