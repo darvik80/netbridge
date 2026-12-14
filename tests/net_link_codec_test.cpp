@@ -51,11 +51,13 @@ uint32_t lcg(uint32_t& s)
 
 TEST_CASE("link baud whitelist accepts the ladder and the default rate")
 {
+    CHECK(kDefaultBaud == 115200u);          // the boot rate
+    CHECK(kBaudLadder[0] >= 4000000u);       // the ladder reaches ~4 Mbaud
     CHECK(is_link_baud(kDefaultBaud));
     for (size_t i = 0; i < kBaudLadderCount; ++i) CHECK(is_link_baud(kBaudLadder[i]));
 
     CHECK(!is_link_baud(0));
-    CHECK(!is_link_baud(115200));
+    CHECK(!is_link_baud(460800));   // the old boot rate, no longer allowed
     CHECK(!is_link_baud(5000000));
     CHECK(!is_link_baud(kBaudLadder[0] + 1u));
     CHECK(!is_link_baud(kDefaultBaud - 1u));

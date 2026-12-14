@@ -63,7 +63,7 @@ private:
     void sync_dma() noexcept;
 
     DmaRxRing dma_rx_;
-    uint32_t  baud_ = 460800u;
+    uint32_t  baud_ = 115200u;   // netlink::kDefaultBaud; init() re-applies it.
 };
 
 #endif

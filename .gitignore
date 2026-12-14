@@ -6,3 +6,5 @@ tools/dist/
 .idea/
 __pycache__/
 *.pyc
+sdkconfig
+sdkconfig.old

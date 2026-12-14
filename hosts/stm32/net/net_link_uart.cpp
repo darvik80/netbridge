@@ -2,12 +2,13 @@
 
 #include "driver/pin.h"
 #include "driver/uart.h"
+#include "netlink/net_link_proto.h"
 #include "stm32f4xx.h"
 
 namespace {
 
 constexpr uint32_t kPclk1Hz = 42'000'000u;   // APB1 clock (same domain as USART3)
-constexpr uint32_t kBootBaud = 460800u;
+constexpr uint32_t kBootBaud = netlink::kDefaultBaud;
 
 constexpr Uart   kUart{Uart::Instance::Usart3, kPclk1Hz};
 constexpr Pin    kPinTx{Pin::Port::B, 10};   // USART3_TX

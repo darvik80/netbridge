@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640">
+  <defs>
+    <marker id="arrowToSlave" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrowToMaster" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#16a34a"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="640" fill="#ffffff"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="40" y="46" font-size="28" font-weight="700" fill="#0f172a">
+      Physical link over SPI — bridge as master, host as slave
+    </text>
+    <text x="40" y="74" font-size="16" fill="#475569">
+      The bridge owns the clock, mode 0, fixed 5 MHz. The host never starts a transfer on its own.
+    </text>
+
+    <!-- ================= bridge card (master) ================= -->
+    <rect x="60" y="130" width="340" height="370" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <path d="M 60 144 Q 60 130 74 130 L 386 130 Q 400 130 400 144 L 400 186 L 60 186 Z" fill="#0e7490"/>
+    <text x="84" y="160" font-size="21" font-weight="700" fill="#ffffff">ESP32-C3 bridge</text>
+    <text x="84" y="178" font-size="13" fill="#cffafe">SPI master · Wi-Fi STA</text>
+
+    <g font-size="18" font-weight="600" fill="#0f172a" text-anchor="end">
+      <text x="382" y="230">GPIO4 — SCK</text>
+      <text x="382" y="290">GPIO3 — MOSI</text>
+      <text x="382" y="350">GPIO2 — MISO</text>
+      <text x="382" y="410">GPIO5 — CS</text>
+      <text x="382" y="470">GPIO10 — READY</text>
+    </g>
+    <g font-size="13" fill="#64748b" text-anchor="end">
+      <text x="382" y="250">clock out</text>
+      <text x="382" y="310">data out</text>
+      <text x="382" y="370">data in</text>
+      <text x="382" y="430">one frame per chunk</text>
+      <text x="382" y="490">input: host TX pending</text>
+    </g>
+
+    <!-- ================= STM32 card (slave) ================= -->
+    <rect x="800" y="130" width="340" height="370" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <path d="M 800 144 Q 800 130 814 130 L 1126 130 Q 1140 130 1140 144 L 1140 186 L 800 186 Z" fill="#334155"/>
+    <text x="824" y="160" font-size="21" font-weight="700" fill="#ffffff">STM32F407</text>
+    <text x="824" y="178" font-size="13" fill="#cbd5e1">SPI2 slave · lwIP host</text>
+
+    <g font-size="18" font-weight="600" fill="#0f172a">
+      <text x="818" y="230">PB13 — SCK</text>
+      <text x="818" y="290">PC3 — MOSI</text>
+      <text x="818" y="350">PB14 — MISO</text>
+      <text x="818" y="410">PB12 — NSS</text>
+      <text x="818" y="470">PC0 — READY</text>
+    </g>
+    <g font-size="13" fill="#64748b">
+      <text x="818" y="250">AF5, slave</text>
+      <text x="818" y="310">AF5, slave</text>
+      <text x="818" y="370">AF5, slave, DMA</text>
+      <text x="818" y="430">AF5, hardware CS</text>
+      <text x="818" y="490">output: TX ring not empty</text>
+    </g>
+
+    <!-- ================= wires ================= -->
+    <line x1="400" y1="224" x2="792" y2="224" stroke="#2563eb" stroke-width="3"
+          marker-end="url(#arrowToSlave)"/>
+    <text x="596" y="214" font-size="14" fill="#2563eb" text-anchor="middle">SCK · 5 MHz</text>
+
+    <line x1="400" y1="284" x2="792" y2="284" stroke="#2563eb" stroke-width="3"
+          marker-end="url(#arrowToSlave)"/>
+    <text x="596" y="274" font-size="14" fill="#2563eb" text-anchor="middle">MOSI · master → slave</text>
+
+    <line x1="800" y1="344" x2="408" y2="344" stroke="#16a34a" stroke-width="3"
+          marker-end="url(#arrowToMaster)"/>
+    <text x="604" y="334" font-size="14" fill="#16a34a" text-anchor="middle">MISO · slave → master</text>
+
+    <line x1="400" y1="404" x2="792" y2="404" stroke="#2563eb" stroke-width="3"
+          marker-end="url(#arrowToSlave)"/>
+    <text x="596" y="394" font-size="14" fill="#2563eb" text-anchor="middle">CS / NSS</text>
+
+    <line x1="800" y1="464" x2="408" y2="464" stroke="#16a34a" stroke-width="3"
+          marker-end="url(#arrowToMaster)"/>
+    <text x="604" y="454" font-size="14" fill="#16a34a" text-anchor="middle">READY</text>
+
+    <!-- ================= notes ================= -->
+    <rect x="60" y="528" width="1080" height="88" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+    <text x="76" y="552" font-size="14" fill="#334155">
+      One chip-select frame per ~1 KiB DMA transfer; 0x00 padding is sent only for the tail of a short chunk.
+      The master clocks while READY is high, plus one idle probe every 500 ms.
+    </text>
+    <text x="76" y="574" font-size="14" fill="#334155">
+      The rate is fixed at 5 MHz; set_baud() is refused on this PHY. READY and CS must tolerate 3.3 V —
+      both parts are 3.3 V only.
+    </text>
+    <text x="76" y="596" font-size="14" fill="#334155">
+      An ESP32-family host (hosts/esp32) takes the slave side instead of the STM32, with pins from its Kconfig;
+      the C3-host defaults match the numbers shown above.
+    </text>
+  </g>
+</svg>

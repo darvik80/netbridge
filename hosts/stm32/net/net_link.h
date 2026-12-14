@@ -235,6 +235,7 @@ private:
     uint32_t               tx_frames_ = 0;
     uint32_t               pongs_ = 0;
     uint32_t               peer_version_ = 0;
+    uint16_t               peer_features_ = 0;   ///< HELLO_ACK feature bits.
     uint8_t                needs_provisioning_ = 0;
     uint8_t                peer_restarted_ = 0;
     uint8_t                peer_mismatch_logged_ = 0;

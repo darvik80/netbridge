@@ -296,6 +296,7 @@ void NetLink::handle_hello_ack(const uint8_t* p, uint8_t len) noexcept
     peer_version_ = (static_cast<uint32_t>(ack.fw_major) << 16) |
                     (static_cast<uint32_t>(ack.fw_minor) << 8) |
                     ack.fw_patch;
+    peer_features_ = ack.features;
     needs_provisioning_ = ack.needs_provisioning;
 
     if (!ready_) {
@@ -513,14 +514,24 @@ bool NetLink::upgrade_baud() noexcept
 {
     if constexpr (!Phy::kRateSwitchable) return false;
     if (!ready_) return false;
+    if ((peer_features_ & netlink::kFeatureBaud) == 0) return false;
 
     for (uint8_t i = baud_next_; i < netlink::kBaudLadderCount; ++i) {
         const uint32_t rate = netlink::kBaudLadder[i];
 
         switch (switch_baud(rate, kHandshakeMs)) {
         case BaudSwitch::Refused:
+            // The peer stayed on the current rate: skip this tier and try the
+            // next one, unless the request itself never came back.
             LOG_WARN("net", "netlink: peer refused %lu baud", static_cast<unsigned long>(rate));
-            return false;
+            baud_next_ = static_cast<uint8_t>(i + 1);
+            if (ready_) continue;
+            if (!recover_default()) {
+                LOG_WARN("net", "netlink: link lost while recovering to %lu",
+                         static_cast<unsigned long>(netlink::kDefaultBaud));
+                return false;
+            }
+            continue;
         case BaudSwitch::Ready:
             if (probe_rate(rate)) {
                 baud_next_ = i;

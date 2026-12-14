@@ -1,0 +1,79 @@
+menu "NetBridge ESP32 host"
+
+    config NETBRIDGE_UART_PORT
+        int "UART port"
+        range 0 2
+        default 1
+        help
+            UART peripheral used by the UART transport. UART0 is usually the
+            console, so the default is UART1.
+
+    config NETBRIDGE_UART_TX_PIN
+        int "UART TX GPIO (host -> bridge RX)"
+        default 6 if IDF_TARGET_ESP32C3
+        default 17
+        help
+            Pin carrying frames from this host to the bridge. On the default
+            ESP32-C3 pairing this is the pin the bridge keeps as its RX (6).
+
+    config NETBRIDGE_UART_RX_PIN
+        int "UART RX GPIO (bridge TX -> host)"
+        default 7 if IDF_TARGET_ESP32C3
+        default 16
+        help
+            Pin carrying frames from the bridge to this host.
+
+    config NETBRIDGE_UART_RX_RING_BYTES
+        int "UART RX driver ring (bytes)"
+        default 8192
+        help
+            The driver ring must absorb one poll period at the negotiated
+            line rate; 8 KiB covers about 14 ms at 4.6 Mbaud.
+
+    config NETBRIDGE_SPI_HOST
+        int "SPI host peripheral (2 = SPI2, 3 = SPI3)"
+        range 2 3
+        default 2
+        help
+            SPI peripheral used in slave mode. Keep it away from the
+            peripheral that drives flash.
+
+    config NETBRIDGE_SPI_SCK_PIN
+        int "SPI SCK GPIO (master output)"
+        default 4 if IDF_TARGET_ESP32C3
+        default 12 if IDF_TARGET_ESP32S3
+        default 18
+        help
+            Clock driven by the bridge (SPI master).
+
+    config NETBRIDGE_SPI_MOSI_PIN
+        int "SPI MOSI GPIO (master -> host)"
+        default 3 if IDF_TARGET_ESP32C3
+        default 11 if IDF_TARGET_ESP32S3
+        default 23
+
+    config NETBRIDGE_SPI_MISO_PIN
+        int "SPI MISO GPIO (host -> master)"
+        default 2 if IDF_TARGET_ESP32C3
+        default 13 if IDF_TARGET_ESP32S3
+        default 19
+
+    config NETBRIDGE_SPI_CS_PIN
+        int "SPI CS GPIO (host input)"
+        default 5 if IDF_TARGET_ESP32C3
+        default 9 if IDF_TARGET_ESP32S3
+        default 5
+        help
+            Chip select asserted by the master for each 1 KiB chunk.
+
+    config NETBRIDGE_SPI_READY_PIN
+        int "SPI READY GPIO (host output)"
+        default 10 if IDF_TARGET_ESP32C3
+        default 10 if IDF_TARGET_ESP32S3
+        default 27
+        help
+            High while this host still has bytes to send. The master clocks
+            only while READY is high (plus a periodic probe), which keeps the
+            bus quiet when the link is idle.
+
+endmenu

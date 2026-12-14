@@ -39,12 +39,13 @@ constexpr size_t   kMaxEncodedWire = kMaxEncoded + 1u;                    ///< P
 constexpr uint8_t  kDelimiter      = 0x00u;
 
 constexpr uint16_t kDefaultMaxFrame = 1520u;  ///< Advertised in HELLO; receiver buffer limit.
-constexpr uint32_t kDefaultBaud     = 460800u;///< Link rate after the boot handshake.
-// Link rates in descending order. The STM32 walks the ladder from the top on
+constexpr uint32_t kDefaultBaud     = 115200u;///< Boot rate; the host raises it after the handshake.
+// Link rates in descending order. The host walks the ladder from the top on
 // upgrade: a tier is kept only if the switch handshake and the integrity probe
-// succeed, and a failed tier sticks to the next one below it. Tiers are the
-// exact divisors of the 42 MHz USART3 clock: OVER16 above 2.625 Mbaud, OVER8
-// down to fCK/8.
+// succeed; a refused or failed tier is skipped, so the link settles on the
+// fastest rate the wiring supports (about 4 Mbaud on a healthy board). Tiers
+// are the exact divisors of the 42 MHz USART3 clock: OVER16 above 2.625 Mbaud,
+// OVER8 down to fCK/8.
 constexpr uint32_t kBaudLadder[]    = {4666667u, 4200000u, 2625000u, 1500000u};
 constexpr size_t   kBaudLadderCount = sizeof(kBaudLadder) / sizeof(kBaudLadder[0]);
 

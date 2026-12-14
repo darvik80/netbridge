@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.21)
 # a host compiler for the tests. Firmware projects pull hosts/stm32 in through
 # FetchContent and link netbridge::stm32.
 #------------------------------------------------------------------------------
-project(netbridge LANGUAGES C CXX)
+project(netbridge VERSION 0.2.0 LANGUAGES C CXX)
 
 set(NETBRIDGE_PROTO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/proto" CACHE PATH
     "Directory that contains netlink/")

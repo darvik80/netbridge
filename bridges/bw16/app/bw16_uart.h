@@ -12,8 +12,9 @@
 /**
  * @brief UART3 byte pipe towards the STM32 netlink port.
  *
- * PB_1 (TX) / PB_2 (RX), AF, 8N1 at a fixed 460800 bit/s, which is the STM32
- * default rate. UART0 stays with the SDK console, so the SPI1 pins (PA12..PA15,
+ * PB_1 (TX) / PB_2 (RX), AF, 8N1 at a fixed 115200 bit/s, which is the STM32
+ * boot rate; this bridge does not implement the Baud request, so the link stays
+ * at that rate. UART0 stays with the SDK console, so the SPI1 pins (PA12..PA15,
  * PA30) remain free when this transport is selected.
  *
  * RX runs from the UART interrupt into an 8 KiB ring, so a blocking transmit
@@ -23,11 +24,11 @@
 class Bw16Uart {
 public:
     static constexpr size_t   kChunk = 1024u;
-    static constexpr uint32_t kBaud  = 460800u;
+    static constexpr uint32_t kBaud  = 115200u;
 
     /** @brief Transport name and rate for the boot log. */
     static constexpr const char* kName     = "UART3";
-    static constexpr const char* kRateText = "460800 bit/s";
+    static constexpr const char* kRateText = "115200 bit/s";
 
     /** @brief Route PB_1/PB_2, apply 8N1 at kBaud and arm the RX interrupt. */
     bool init() noexcept;

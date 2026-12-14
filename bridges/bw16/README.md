@@ -52,8 +52,8 @@ Select with `BW16_TRANSPORT=uart`; the STM32 must be built with
 | PB_2 | UART3_RX | PB10 (USART3_TX) | STM32 → BW16 |
 | GND | | GND | |
 
-460800 bit/s, 8N1, fixed: this peer does not advertise the Baud feature, so
-the STM32 keeps its default rate. RX runs from the UART interrupt into an
+115200 bit/s, 8N1, fixed: this peer does not advertise the Baud feature, so
+the STM32 keeps its boot rate. RX runs from the UART interrupt into an
 8 KiB ring, so a blocking 1520-byte transmit cannot overflow the hardware
 FIFO; TX is synchronous. UART0 stays with the SDK console, and the SPI1 pins
 remain unused in this mode.

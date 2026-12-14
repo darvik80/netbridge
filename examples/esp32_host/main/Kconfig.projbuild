@@ -1,0 +1,18 @@
+menu "NetBridge host example"
+
+    config EXAMPLE_WIFI_SSID
+        string "Bridge Wi-Fi SSID"
+        default ""
+        help
+            Credentials handed to the ESP32-C3 bridge at boot. Leave the SSID
+            empty to reuse the credentials already stored in the bridge NVS.
+
+    config EXAMPLE_WIFI_PASSWORD
+        string "Bridge Wi-Fi password"
+        default ""
+
+    config EXAMPLE_HTTP_URL
+        string "URL fetched once DHCP is up"
+        default "http://example.com/"
+
+endmenu

@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560">
+  <defs>
+    <marker id="arrowRight" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrowLeft" viewBox="0 0 10 10" refX="8" refY="5"
+            markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#16a34a"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="560" fill="#ffffff"/>
+
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="40" y="46" font-size="28" font-weight="700" fill="#0f172a">
+      Physical link over UART — STM32F4 host ↔ Wi-Fi bridge
+    </text>
+    <text x="40" y="74" font-size="16" fill="#475569">
+      8N1, no flow control, shared ground. The STM32 runs the IP stack; the bridge owns only the radio.
+    </text>
+
+    <!-- ================= STM32 card ================= -->
+    <rect x="60" y="130" width="360" height="330" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <path d="M 60 144 Q 60 130 74 130 L 406 130 Q 420 130 420 144 L 420 186 L 60 186 Z" fill="#334155"/>
+    <text x="84" y="160" font-size="21" font-weight="700" fill="#ffffff">STM32F407</text>
+    <text x="84" y="178" font-size="13" fill="#cbd5e1">host · lwIP 2.2 · USART3</text>
+
+    <g font-size="18" font-weight="600" fill="#0f172a" text-anchor="end">
+      <text x="402" y="236">PB10 — TX</text>
+      <text x="402" y="306">PB11 — RX</text>
+      <text x="402" y="376">GND</text>
+    </g>
+    <g font-size="13" fill="#64748b" text-anchor="end">
+      <text x="402" y="256">USART3_TX, AF7</text>
+      <text x="402" y="326">USART3_RX, AF7, DMA ring</text>
+      <text x="402" y="396">common ground</text>
+    </g>
+
+    <!-- ================= bridge card ================= -->
+    <rect x="780" y="130" width="360" height="330" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <path d="M 780 144 Q 780 130 794 130 L 1126 130 Q 1140 130 1140 144 L 1140 186 L 780 186 Z" fill="#0e7490"/>
+    <text x="804" y="160" font-size="21" font-weight="700" fill="#ffffff">ESP32-C3 / BW16</text>
+    <text x="804" y="178" font-size="13" fill="#cffafe">bridge · Wi-Fi STA · UART</text>
+
+    <g font-size="18" font-weight="600" fill="#0f172a">
+      <text x="798" y="236">GPIO6 — RX</text>
+      <text x="798" y="306">GPIO7 — TX</text>
+      <text x="798" y="376">GND</text>
+    </g>
+    <g font-size="13" fill="#64748b">
+      <text x="798" y="256">U1RXD (C3) / PB_2 (BW16)</text>
+      <text x="798" y="326">U1TXD (C3) / PB_1 (BW16)</text>
+      <text x="798" y="396">common ground</text>
+    </g>
+
+    <!-- ================= wires ================= -->
+    <line x1="420" y1="230" x2="772" y2="230" stroke="#2563eb" stroke-width="3"
+          marker-end="url(#arrowRight)"/>
+    <text x="596" y="220" font-size="14" fill="#2563eb" text-anchor="middle">STM32 TX → bridge RX</text>
+
+    <line x1="780" y1="300" x2="428" y2="300" stroke="#16a34a" stroke-width="3"
+          marker-end="url(#arrowLeft)"/>
+    <text x="604" y="290" font-size="14" fill="#16a34a" text-anchor="middle">bridge TX → STM32 RX</text>
+
+    <line x1="420" y1="370" x2="780" y2="370" stroke="#94a3b8" stroke-width="3"/>
+
+    <!-- ================= notes ================= -->
+    <rect x="60" y="492" width="1080" height="52" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>
+    <text x="76" y="514" font-size="14" fill="#334155">
+      Boot rate: 115200 bit/s. When both sides advertise the Baud feature the host raises the line over the
+      ladder (4.67 / 4.2 / 2.625 / 1.5 Mbit/s) and keeps the fastest tier that passes a 64-frame probe.
+    </text>
+    <text x="76" y="534" font-size="14" fill="#334155">
+      BW16: UART3 PB_1 (TX) / PB_2 (RX) at a fixed 115200 bit/s — it does not advertise the Baud feature,
+      so the link stays on the boot rate.
+    </text>
+  </g>
+</svg>
