@@ -31,7 +31,7 @@ bool Bw16Link::init() noexcept
     decoder_.set_handler(&Bw16Link::on_frame, this);
     decoder_.reset();
 
-    if (!spi_.init()) return false;
+    if (!phy_.init()) return false;
 
     // configSUPPORT_STATIC_ALLOCATION=0 in this FreeRTOS build: the two pool
     // index queues are the only heap users and are allocated once at boot.
@@ -69,15 +69,17 @@ void Bw16Link::pump() noexcept
 
     for (int i = 0; i < kChunksPerPass; ++i) {
         const uint32_t now = now_ms();
-        const bool need = spi_.pending() || spi_.ready_line();
+        const bool need = phy_.pending() || phy_.ready_line();
         if (!need) {
-            if (!spi_.probe_due(now)) return;
-            spi_.probe_done(now);
+            if (!phy_.probe_due(now)) return;
+            phy_.probe_done(now);
         }
 
         const uint8_t* rx = nullptr;
-        if (!spi_.transfer(rx)) return;
-        decoder_.feed(rx, Bw16Spi::kChunk);
+        size_t rx_len = 0;
+        if (!phy_.transfer(rx, rx_len)) return;
+        if (rx_len == 0) return;
+        decoder_.feed(rx, rx_len);
     }
 }
 
@@ -286,9 +288,8 @@ void Bw16Link::enter_ready() noexcept
     rx_allowance_ = netlink::kRxWindowBytes;
     send_window(rx_allowance_);
     wifi_reported_ = !wifi_up_;
-    printf("[bw16] link ready (SPI %lu Hz)\n",
-           static_cast<unsigned long>(Bw16Spi::kSckHz));
-    logf(2, "bridge ready (SPI %lu Hz)", static_cast<unsigned long>(Bw16Spi::kSckHz));
+    printf("[bw16] link ready (%s %s)\n", Phy::kName, Phy::kRateText);
+    logf(2, "bridge ready (%s %s)", Phy::kName, Phy::kRateText);
 }
 
 void Bw16Link::reset_link() noexcept
@@ -310,7 +311,7 @@ bool Bw16Link::send_frame(netlink::FrameType type, netlink::Chan chan, uint8_t f
     const size_t n = netlink::encode_frame(type, static_cast<uint8_t>(chan), flags, req_id,
                                            payload, len, tx_buf_, sizeof tx_buf_);
     if (n == 0) return false;
-    return spi_.write(tx_buf_, n);
+    return phy_.write(tx_buf_, n);
 }
 
 void Bw16Link::send_hello() noexcept
@@ -586,8 +587,7 @@ extern "C" void bw16_app_start(void)
         printf("[bw16] SPI1/Wi-Fi init failed\n");
         return;
     }
-    printf("[bw16] netlink bridge on SPI1, SCK %lu Hz\n",
-           static_cast<unsigned long>(Bw16Spi::kSckHz));
+    printf("[bw16] netlink bridge on %s, %s\n", Phy::kName, Phy::kRateText);
 
     const BaseType_t rc =
         xTaskCreate(&Bw16Link::task_entry, "netlink", 1536, &link, tskIDLE_PRIORITY + 3, nullptr);

@@ -31,6 +31,10 @@ public:
     static constexpr size_t   kRing    = 8192u;
     static constexpr uint32_t kProbeMs = 500u;
 
+    /** @brief Transport name and rate for the boot log. */
+    static constexpr const char* kName     = "SPI1";
+    static constexpr const char* kRateText = "5000000 Hz";
+
     /** @brief Install SPI1, the READY input and the completion semaphore. */
     bool init() noexcept;
 
@@ -53,10 +57,11 @@ public:
 
     /**
      * @brief Clock one full chunk and wait for its completion.
-     * @param[out] rx  Start of the kChunk received bytes on success.
+     * @param[out] rx   Start of the received bytes on success.
+     * @param[out] len  Number of received bytes (always kChunk on success).
      * @return false when the bus did not complete; the HAL is re-armed then.
      */
-    bool transfer(const uint8_t*& rx) noexcept;
+    bool transfer(const uint8_t*& rx, size_t& len) noexcept;
 
     /** @brief Transport errors since boot (DMA start or completion failure). */
     uint32_t errors() const noexcept { return errors_; }

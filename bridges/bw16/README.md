@@ -1,9 +1,9 @@
 # BW16 netlink peer (RTL8720DN)
 
 Second Wi-Fi coprocessor for the STM32F407, alongside the ESP32-C3. It speaks
-the same netlink SPI link as the C3 (`shared/netlink`), so from the STM32's
-point of view any master that completes the handshake is a valid peer. The C3
-setup and the STM32 firmware are untouched.
+the same netlink framed stream as the C3 (`proto/netlink`), over SPI or UART,
+so from the STM32's point of view any peer that completes the handshake is a
+valid bridge.
 
 The bridge forwards 802.3 frames both ways, runs the Wi-Fi station on command
 (WIFI_CONFIG / WIFI_CONNECT / WIFI_DISCONNECT), reports association with EVT
@@ -41,6 +41,23 @@ is never left unserved.
 
 Debug log: UART_LOG on PA7/PA8, 115200 8N1 (`[bw16] ...` lines).
 
+## UART transport
+
+Select with `BW16_TRANSPORT=uart`; the STM32 must be built with
+`NETLINK_TRANSPORT=uart` and the same rate.
+
+| BW16 module | Signal | STM32 | Direction |
+|-------------|--------|-------|-----------|
+| PB_1 | UART3_TX | PB11 (USART3_RX) | BW16 → STM32 |
+| PB_2 | UART3_RX | PB10 (USART3_TX) | STM32 → BW16 |
+| GND | | GND | |
+
+460800 bit/s, 8N1, fixed: this peer does not advertise the Baud feature, so
+the STM32 keeps its default rate. RX runs from the UART interrupt into an
+8 KiB ring, so a blocking 1520-byte transmit cannot overflow the hardware
+FIFO; TX is synchronous. UART0 stays with the SDK console, and the SPI1 pins
+remain unused in this mode.
+
 ## Wi-Fi and bridging
 
 - The SDK's own init thread brings up lwIP and `wifi_on(RTW_MODE_STA)`; the
@@ -66,7 +83,8 @@ Debug log: UART_LOG on PA7/PA8, 115200 8N1 (`[bw16] ...` lines).
 
 ## Protocol parameters
 
-- Features advertised: Spi | Log | Stats (`0x0016`), no Baud and no Ota.
+- Features advertised: Log | Stats, plus Spi (`0x0016`) on the SPI transport;
+  no Baud and no Ota.
 - HELLO every 500 ms until HELLO_ACK; then WINDOW 4096 immediately.
 - A HELLO that arrives while the link is already up means the STM32 rebooted
   faster than the silence timer: the link resets its peer-scoped framing state
@@ -83,15 +101,16 @@ Requires the [ameba-rtos-d](https://github.com/ambiot/ambd_sdk) checkout and the
 `asdk-10.3.1` x86_64 Linux toolchain:
 
 ```sh
+BW16_TRANSPORT=spi \
 AMEBA_SDK=~/ameba/sdk \
 AMEBA_TOOLCHAIN=~/ameba/tc/asdk-10.3.1/linux/newlib \
-bash coprocessor/bw16/build.sh
+bash bridges/bw16/build.sh
 ```
 
 The script stages the app into the SDK's `src_hp`, regenerates its Makefile
-(C++ with `-std=gnu++14`), wires `bw16_app_start()` into the stock `main.c`
-(idempotently), builds `project_lp` then `project_hp`, and copies the image set
-to `coprocessor/bw16/out/`:
+(C++ with `-std=gnu++14`, `-DBW16_TRANSPORT_SPI=0|1`), wires
+`bw16_app_start()` into the stock `main.c` (idempotently), builds `project_lp`
+then `project_hp`, and copies the image set to `bridges/bw16/out/`:
 
 - `km0_boot_all.bin` — KM0 boot (from `project_lp`)
 - `km4_boot_all.bin` — KM4 bootloader
@@ -106,10 +125,10 @@ codec's `Reader`/`Writer` member names stay intact.
 ## Flash
 
 `out/flash_bw16.py` drives the AmebaD ROM UART bootloader, so no Windows GUI is
-needed:
+needed (a copy also lives in `tools/`):
 
 ```sh
-python coprocessor/bw16/out/flash_bw16.py COM9
+python tools/flash_bw16.py COM9 --images bridges/bw16/out
 ```
 
 It puts the board into ROM mode over RTS, uploads a RAM flashloader, writes and

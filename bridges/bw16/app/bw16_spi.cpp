@@ -65,7 +65,7 @@ size_t Bw16Spi::take_tx(uint8_t* dst, size_t cap) noexcept
     return n;
 }
 
-bool Bw16Spi::transfer(const uint8_t*& rx) noexcept
+bool Bw16Spi::transfer(const uint8_t*& rx, size_t& len) noexcept
 {
     const size_t n = take_tx(tx_chunk_, kChunk);
     if (n < kChunk) std::memset(tx_chunk_ + n, 0, kChunk - n);
@@ -87,6 +87,7 @@ bool Bw16Spi::transfer(const uint8_t*& rx) noexcept
     }
 
     rx = rx_chunk_;
+    len = kChunk;
     return true;
 }
 

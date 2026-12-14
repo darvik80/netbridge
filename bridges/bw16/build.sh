@@ -2,17 +2,25 @@
 # Builds the BW16 netlink peer into the AmebaD SDK image set.
 #
 # Environment:
+#   BW16_TRANSPORT   spi (SPI1 master, default) or uart (UART3, PB_1/PB_2)
 #   AMEBA_SDK        path to the ameba-rtos-d checkout (default: ~/ameba/sdk)
 #   AMEBA_TOOLCHAIN  path to the asdk-10.3.1 x86_64 Linux toolchain
 #                    (default: ~/ameba/tc/asdk-10.3.1/linux/newlib)
 #
-# Run inside WSL: bash coprocessor/bw16/build.sh
+# Run inside WSL/Linux: bash bridges/bw16/build.sh
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 SDK=${AMEBA_SDK:-"$HOME/ameba/sdk"}
 TC=${AMEBA_TOOLCHAIN:-"$HOME/ameba/tc/asdk-10.3.1/linux/newlib"}
+TRANSPORT=${BW16_TRANSPORT:-spi}
+
+case "$TRANSPORT" in
+    spi) LINK_SRC=bw16_spi.cpp; LINK_DEFINE=1 ;;
+    uart) LINK_SRC=bw16_uart.cpp; LINK_DEFINE=0 ;;
+    *) echo "BW16_TRANSPORT must be spi or uart" >&2; exit 1 ;;
+esac
 
 APP=$SDK/project/realtek_amebaD_va0_example/src/src_hp
 PROJ=$SDK/project/realtek_amebaD_va0_example/GCC-RELEASE/project_hp
@@ -27,41 +35,41 @@ fail() { echo "$*" >&2; exit 1; }
     fail "toolchain not found at $TC; set AMEBA_TOOLCHAIN"
 
 mkdir -p "$OUT"
-cp "$REPO"/shared/netlink/net_link_proto.h \
-   "$REPO"/shared/netlink/net_link_codec.h \
-   "$REPO"/shared/netlink/net_link_codec.cpp \
-   "$HERE"/app/bw16_spi.h "$HERE"/app/bw16_spi.cpp \
+cp "$REPO"/proto/netlink/net_link_proto.h \
+   "$REPO"/proto/netlink/net_link_codec.h \
+   "$REPO"/proto/netlink/net_link_codec.cpp \
+   "$HERE"/app/bw16_$TRANSPORT.h "$HERE"/app/bw16_$TRANSPORT.cpp \
    "$HERE"/app/bw16_wifi.h "$HERE"/app/bw16_wifi.cpp \
    "$HERE"/app/bw16_link.h "$HERE"/app/bw16_link.cpp \
    "$APP"/
 
-cat > "$APP/Makefile" <<'EOF'
-include $(MAKE_INCLUDE_GEN)
+cat > "$APP/Makefile" <<EOF
+include \$(MAKE_INCLUDE_GEN)
 
 .PHONY: all clean
 
-DIR = $(SRCDIR)
+DIR = \$(SRCDIR)
 
-MODULE_IFLAGS = -I$(DIR)./ -std=gnu++14
-vpath %.c $(DIR)
-vpath %.cpp $(DIR)
+MODULE_IFLAGS = -I\$(DIR)./ -DBW16_TRANSPORT_SPI=$LINK_DEFINE -std=gnu++14
+vpath %.c \$(DIR)
+vpath %.cpp \$(DIR)
 
-CSRC   = $(DIR)/main.c
-CXXSRC = $(DIR)/bw16_spi.cpp $(DIR)/bw16_wifi.cpp $(DIR)/bw16_link.cpp $(DIR)/net_link_codec.cpp
+CSRC   = \$(DIR)/main.c
+CXXSRC = \$(DIR)/$LINK_SRC \$(DIR)/bw16_wifi.cpp \$(DIR)/bw16_link.cpp \$(DIR)/net_link_codec.cpp
 
-OBJS = $(patsubst %.c,%.o,$(notdir $(CSRC))) $(patsubst %.cpp,%.o,$(notdir $(CXXSRC)))
+OBJS = \$(patsubst %.c,%.o,\$(notdir \$(CSRC))) \$(patsubst %.cpp,%.o,\$(notdir \$(CXXSRC)))
 
 all: CLEAN_OBJS CORE_TARGETS COPY_RAM_OBJS
 
-CORE_TARGETS: $(OBJS)
+CORE_TARGETS: \$(OBJS)
 
 clean: CLEAN_OBJS
-	$(REMOVE) *.o
-	$(REMOVE) *.i
-	$(REMOVE) *.s
-	$(REMOVE) *.d
+	\$(REMOVE) *.o
+	\$(REMOVE) *.i
+	\$(REMOVE) *.s
+	\$(REMOVE) *.d
 
--include $(DEPS)
+-include \$(DEPS)
 EOF
 
 # main() runs before the scheduler starts; start the link task there.

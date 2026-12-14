@@ -1,0 +1,31 @@
+# Reusable ESP32-C3 netlink bridge component.
+#
+# NETLINK_TRANSPORT selects the physical link. Both ends of one bench must use
+# the same value; the STM32 side is configured with the same option name.
+
+set(NETLINK_TRANSPORT "uart" CACHE STRING
+    "netlink physical link: uart (UART1) or spi (SPI2 master)")
+if(NOT NETLINK_TRANSPORT MATCHES "^(uart|spi)$")
+    message(FATAL_ERROR "NETLINK_TRANSPORT must be uart or spi")
+endif()
+
+if(NETLINK_TRANSPORT STREQUAL "spi")
+    set(NETLINK_LINK_SRC "spi_link.cpp")
+else()
+    set(NETLINK_LINK_SRC "uart_link.cpp")
+endif()
+
+idf_component_register(
+    SRCS "bridge.cpp"
+         "${NETLINK_LINK_SRC}"
+         "wifi_sta.cpp"
+         "log_forward.cpp"
+         "../../../proto/netlink/net_link_codec.cpp"
+    INCLUDE_DIRS "." "../../../proto"
+    REQUIRES esp_wifi nvs_flash esp_event esp_netif driver esp_driver_spi
+             esp_timer mbedtls app_update
+)
+
+if(NETLINK_TRANSPORT STREQUAL "spi")
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC NETLINK_TRANSPORT_SPI=1)
+endif()

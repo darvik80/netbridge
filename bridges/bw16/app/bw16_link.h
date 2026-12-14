@@ -3,7 +3,15 @@
 
 #include <cstdint>
 
+#ifndef BW16_TRANSPORT_SPI
+#define BW16_TRANSPORT_SPI 0
+#endif
+
+#if BW16_TRANSPORT_SPI
 #include "bw16_spi.h"
+#else
+#include "bw16_uart.h"
+#endif
 #include "bw16_wifi.h"
 
 // The SDK's u8/u16/u32 macros were dropped by bw16_wifi.h, so the shared
@@ -15,10 +23,12 @@
  *
  * Runs the same framed stream as the ESP32-C3 bridge: HELLO/HELLO_ACK, PING,
  * credit windows and control requests, plus transparent bridging between the
- * SPI link and the wlan0 station interface at the driver level. Received
+ * netlink link and the wlan0 station interface at the driver level. Received
  * 802.3 frames are handed to rltk_wlan_send(); frames the driver delivers to
  * wlan0 are copied into a static pool and forwarded as Data frames.
  *
+ * The physical link is SPI1 or UART3, selected at build time with
+ * BW16_TRANSPORT_SPI; the STM32 side must be built for the same transport.
  * The class is owned by one FreeRTOS task; the Wi-Fi calls and the scan run in
  * Bw16Wifi's task, and the WLAN receive callback only enqueues pool slots.
  */
@@ -40,8 +50,8 @@ private:
     static constexpr uint32_t kWifiPollMs      = 100u;
     static constexpr uint8_t  kPoolFrames      = 8;
     static constexpr uint16_t kFeatures =
-        static_cast<uint16_t>(netlink::kFeatureSpi) | netlink::kFeatureLog |
-        netlink::kFeatureStats;
+        (BW16_TRANSPORT_SPI ? static_cast<uint16_t>(netlink::kFeatureSpi) : 0u) |
+        netlink::kFeatureLog | netlink::kFeatureStats;
 
     struct PoolSlot {
         uint16_t len;
@@ -84,7 +94,13 @@ private:
     void op_stats(uint16_t req_id) noexcept;
     void op_if_info(uint16_t req_id) noexcept;
 
-    Bw16Spi          spi_;
+#if BW16_TRANSPORT_SPI
+    using Phy = Bw16Spi;
+#else
+    using Phy = Bw16Uart;
+#endif
+
+    Phy              phy_;
     Bw16Wifi         wifi_;
     netlink::Decoder decoder_;
 
