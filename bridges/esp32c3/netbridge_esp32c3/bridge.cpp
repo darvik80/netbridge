@@ -30,14 +30,15 @@ uint32_t now_ms() noexcept
 
 } // namespace
 
-void Bridge::init(Link* link, WifiSta* wifi) noexcept
+void Bridge::init(WifiSta* wifi) noexcept
 {
-    link_ = link;
     wifi_ = wifi;
     g_bridge = this;
 
-    decoder_.set_handler(&Bridge::s_on_frame, this);
-    decoder_.reset();
+    uart_dec_.set_handler(&Bridge::s_on_frame, this);
+    spi_dec_.set_handler(&Bridge::s_on_frame, this);
+    uart_dec_.reset();
+    spi_dec_.reset();
 
     free_q_ = xQueueCreateStatic(kPoolFrames, sizeof(uint8_t), free_q_store_, &free_q_buf_);
     ready_q_ = xQueueCreateStatic(kPoolFrames, sizeof(uint8_t), ready_q_store_, &ready_q_buf_);
@@ -49,6 +50,14 @@ void Bridge::init(Link* link, WifiSta* wifi) noexcept
     }
 #endif
 
+    if (!spi_.init(netlink::kSpiClockHz)) {
+        ESP_LOGE(kTag, "%s init failed", SpiLink::name());
+    }
+    if (!uart_.init(netlink::kDefaultBaud)) {
+        ESP_LOGE(kTag, "%s init failed", UartLink::name());
+    }
+
+    begin_listen();
     hook_sta_rx();
     // Reclaim RX from the Wi-Fi event task as soon as STA_CONNECTED fires
     // (esp_netif registers its own cb first; we register WifiSta after it).
@@ -62,7 +71,7 @@ void Bridge::init(Link* link, WifiSta* wifi) noexcept
 [[noreturn]] void Bridge::run() noexcept
 {
     for (;;) {
-        pump_uart();
+        pump_links();
         drain_wifi_rx();
 #if NETBRIDGE_BLE
         drain_ble_evt();
@@ -111,15 +120,46 @@ void Bridge::log_line(const char* text, size_t len) noexcept
                static_cast<uint16_t>(len + 1));
 }
 
-void Bridge::pump_uart() noexcept
+void Bridge::pump_links() noexcept
 {
-    link_->poll();
-    for (;;) {
-        uint8_t buf[512];
-        const size_t n = link_->read(buf, sizeof buf);
-        if (n == 0) break;
-        decoder_.feed(buf, n);
+    // Always drain SPI DMA completions; queueing only happens while enabled.
+    spi_.poll();
+
+    const bool listen = (active_ == Phy::None);
+    const bool take_spi  = listen || active_ == Phy::Spi;
+    const bool take_uart = listen || active_ == Phy::Uart || uart_hold_ms_ != 0;
+
+    if (take_spi) {
+        for (;;) {
+            uint8_t buf[512];
+            const size_t n = spi_.read(buf, sizeof buf);
+            if (n == 0) break;
+            if (active_ == Phy::Uart) continue; // discard after UART lock
+            feeding_ = Phy::Spi;
+            spi_dec_.feed(buf, n);
+        }
+    } else {
+        // Keep the RX ring from filling while UART is locked.
+        uint8_t discard[512];
+        while (spi_.read(discard, sizeof discard) > 0) {
+        }
     }
+
+    if (take_uart) {
+        for (;;) {
+            uint8_t buf[512];
+            const size_t n = uart_.read(buf, sizeof buf);
+            if (n == 0) break;
+            if (active_ == Phy::Spi) continue; // discard after SPI lock
+            feeding_ = Phy::Uart;
+            uart_dec_.feed(buf, n);
+        }
+    } else {
+        uint8_t discard[512];
+        while (uart_.read(discard, sizeof discard) > 0) {
+        }
+    }
+    feeding_ = Phy::None;
 }
 
 void Bridge::drain_wifi_rx() noexcept
@@ -201,16 +241,26 @@ void Bridge::timers(uint32_t now) noexcept
         return;
     }
 
-    if constexpr (Link::kRateSwitchable) {
-        if (link_->baud() != netlink::kDefaultBaud && now - baud_set_ms_ >= kBaudGraceMs) {
-            ESP_LOGW(kTag, "no handshake at %lu bit/s, back to %lu",
-                     static_cast<unsigned long>(link_->baud()),
-                     static_cast<unsigned long>(netlink::kDefaultBaud));
-            link_->set_baud(netlink::kDefaultBaud);
-            decoder_.reset();
-            baud_set_ms_ = now;
-            last_hello_ms_ = 0;
+    // UART Hello hold: SPI can still steal the lock; otherwise commit to UART.
+    if (uart_hold_ms_ != 0 && active_ == Phy::None) {
+        if (now - uart_hold_ms_ >= kUartHoldMs) {
+            ESP_LOGI(kTag, "UART hold expired → lock UART");
+            lock_phy(Phy::Uart);
+            enter_ready();
+            return;
         }
+    }
+
+    if (active_ != Phy::Spi &&
+        uart_.baud() != netlink::kDefaultBaud &&
+        now - baud_set_ms_ >= kBaudGraceMs) {
+        ESP_LOGW(kTag, "no handshake at %lu bit/s, back to %lu",
+                 static_cast<unsigned long>(uart_.baud()),
+                 static_cast<unsigned long>(netlink::kDefaultBaud));
+        uart_.set_baud(netlink::kDefaultBaud);
+        uart_dec_.reset();
+        baud_set_ms_ = now;
+        last_hello_ms_ = 0;
     }
     if (now - last_hello_ms_ >= kHelloPeriodMs) send_hello();
 }
@@ -222,6 +272,10 @@ void Bridge::drain_logs() noexcept
 
 void Bridge::handle_frame(const netlink::FrameView& f) noexcept
 {
+    // After lock, ignore the other PHY entirely.
+    if (active_ != Phy::None && feeding_ != active_) return;
+    // During UART hold, still accept SPI (prefer) and UART; drop nothing yet.
+
     last_rx_ms_ = now_ms();
 
     switch (f.type) {
@@ -232,9 +286,11 @@ void Bridge::handle_frame(const netlink::FrameView& f) noexcept
         handle_hello_ack(f.payload, f.len);
         break;
     case netlink::FrameType::Data:
+        if (!ready_) break;
         if (f.chan == static_cast<uint8_t>(netlink::Chan::Data)) handle_bridge_data(f.payload, f.len);
         break;
     case netlink::FrameType::Window:
+        if (!ready_) break;
         if (f.len >= 2) {
             tx_credit_ = netlink::get_u16(f.payload);
             ++windows_;
@@ -242,10 +298,18 @@ void Bridge::handle_frame(const netlink::FrameView& f) noexcept
         break;
     case netlink::FrameType::Ping:
         // STM32 keeps sending Ping after we drop ready_ (e.g. brief silence during
-        // a USB-JTAG reset). Hellos from us refresh its last_rx so it never
-        // re-sends Hello — without this, the link stays half-open and EVT_UP dies.
-        if (!ready_) enter_ready();
-        send_pong(f.req_id, f.payload, f.len);
+        // a USB-JTAG reset). Treat post-lock Ping as keep-alive; pre-lock Ping on
+        // SPI locks immediately, on UART starts/extends the hold.
+        if (!ready_) {
+            if (feeding_ == Phy::Spi) note_spi_hello();
+            else if (feeding_ == Phy::Uart) note_uart_hello();
+        }
+        // Answer Ping once a PHY is chosen or UART hold is pending (ACK already sent).
+        if (ready_ || active_ != Phy::None || uart_hold_ms_ != 0) {
+            const Phy via = (feeding_ != Phy::None) ? feeding_ : active_;
+            send_frame(netlink::FrameType::Pong, netlink::Chan::Control, 0, f.req_id,
+                       f.payload, f.len, via);
+        }
         break;
     case netlink::FrameType::Pong:
         if (f.len >= 4) {
@@ -263,12 +327,102 @@ void Bridge::handle_frame(const netlink::FrameView& f) noexcept
         handle_baud(f);
         break;
     case netlink::FrameType::Req:
-        if (!ready_) enter_ready();
-        handle_req(f);
+        if (!ready_) {
+            if (feeding_ == Phy::Spi) note_spi_hello();
+            else if (feeding_ == Phy::Uart) note_uart_hello();
+        }
+        if (ready_) handle_req(f);
         break;
     default:
         break;
     }
+}
+
+bool Bridge::phy_features_ok(Phy phy, uint16_t features) const noexcept
+{
+    const bool spi_bit = (features & netlink::kFeatureSpi) != 0;
+    if (phy == Phy::Spi) return spi_bit;
+    if (phy == Phy::Uart) return !spi_bit;
+    return false;
+}
+
+uint16_t Bridge::features_for(Phy phy) const noexcept
+{
+    uint16_t f = kBaseFeatures;
+    if (phy == Phy::Spi) f = static_cast<uint16_t>(f | netlink::kFeatureSpi);
+    if (phy == Phy::Uart) f = static_cast<uint16_t>(f | netlink::kFeatureBaud);
+    return f;
+}
+
+const char* Bridge::phy_name(Phy phy) const noexcept
+{
+    if (phy == Phy::Spi) return SpiLink::name();
+    if (phy == Phy::Uart) return UartLink::name();
+    return "none";
+}
+
+uint32_t Bridge::phy_rate(Phy phy) const noexcept
+{
+    if (phy == Phy::Spi) return spi_.baud();
+    if (phy == Phy::Uart) return uart_.baud();
+    return 0;
+}
+
+void Bridge::note_spi_hello() noexcept
+{
+    if (active_ == Phy::Spi && ready_) return;
+    ESP_LOGI(kTag, "SPI Hello → lock SPI (prefer)");
+    uart_hold_ms_ = 0;
+    lock_phy(Phy::Spi);
+    if (!ready_) enter_ready();
+}
+
+void Bridge::note_uart_hello() noexcept
+{
+    if (active_ == Phy::Spi) return; // SPI already won
+    // Already locked to UART (e.g. mid baud-ladder): re-qualify ready, do not
+    // restart the SPI-prefer hold — that would leave ready_ stuck false.
+    if (active_ == Phy::Uart) {
+        uart_hold_ms_ = 0;
+        if (!ready_) enter_ready();
+        return;
+    }
+    if (uart_hold_ms_ == 0) {
+        uart_hold_ms_ = now_ms();
+        ESP_LOGI(kTag, "UART Hello → hold %lu ms (SPI prefer)",
+                 static_cast<unsigned long>(kUartHoldMs));
+    }
+}
+
+void Bridge::lock_phy(Phy phy) noexcept
+{
+    if (phy == Phy::None) return;
+    active_ = phy;
+    uart_hold_ms_ = 0;
+    peer_mismatch_logged_ = false;
+    if (phy == Phy::Spi) {
+        spi_.set_enabled(true);
+        uart_dec_.reset();
+        uart_.flush();
+    } else {
+        spi_.set_enabled(false);
+        spi_.flush();
+        spi_dec_.reset();
+    }
+}
+
+void Bridge::begin_listen() noexcept
+{
+    active_ = Phy::None;
+    uart_hold_ms_ = 0;
+    ready_ = false;
+    spi_.set_enabled(true);
+    spi_.flush();
+    uart_.flush();
+    spi_dec_.reset();
+    uart_dec_.reset();
+    ESP_LOGI(kTag, "listening on %s + %s (SPI prefer)",
+             SpiLink::name(), UartLink::name());
 }
 
 void Bridge::handle_hello(const uint8_t* p, uint16_t len) noexcept
@@ -277,26 +431,30 @@ void Bridge::handle_hello(const uint8_t* p, uint16_t len) noexcept
     netlink::Hello hello{};
     std::memcpy(&hello, p, sizeof hello);
     if (hello.version != netlink::kVersion) return;
-    if (((hello.features & netlink::kFeatureSpi) != 0) != (NETLINK_TRANSPORT_SPI != 0) &&
-        !peer_mismatch_logged_) {
-        peer_mismatch_logged_ = true;
-        ESP_LOGW(kTag, "STM32 is built for the other physical link, this bridge uses %s",
-                 Link::name());
+
+    const Phy phy = feeding_;
+    if (!phy_features_ok(phy, hello.features)) {
+        if (!peer_mismatch_logged_) {
+            peer_mismatch_logged_ = true;
+            ESP_LOGW(kTag, "HELLO feature bit does not match %s", phy_name(phy));
+        }
+        return;
     }
 
     netlink::HelloAck ack{};
     ack.version    = netlink::kVersion;
     ack.max_frame  = netlink::kDefaultMaxFrame;
-    ack.features   = kFeatures;
+    ack.features   = features_for(phy);
     ack.fw_major   = kFwMajor;
     ack.fw_minor   = kFwMinor;
     ack.fw_patch   = kFwPatch;
     ack.reset_reason = static_cast<uint8_t>(esp_reset_reason());
     ack.needs_provisioning = wifi_->configured() ? 0u : 1u;
     send_frame(netlink::FrameType::HelloAck, netlink::Chan::Control, 0, 0,
-               reinterpret_cast<const uint8_t*>(&ack), sizeof ack);
+               reinterpret_cast<const uint8_t*>(&ack), sizeof ack, phy);
 
-    if (!ready_) enter_ready();
+    if (phy == Phy::Spi) note_spi_hello();
+    else if (phy == Phy::Uart) note_uart_hello();
 }
 
 void Bridge::handle_hello_ack(const uint8_t* p, uint16_t len) noexcept
@@ -305,13 +463,17 @@ void Bridge::handle_hello_ack(const uint8_t* p, uint16_t len) noexcept
     netlink::HelloAck ack{};
     std::memcpy(&ack, p, sizeof ack);
     if (ack.version != netlink::kVersion) return;
-    if (((ack.features & netlink::kFeatureSpi) != 0) != (NETLINK_TRANSPORT_SPI != 0) &&
-        !peer_mismatch_logged_) {
-        peer_mismatch_logged_ = true;
-        ESP_LOGW(kTag, "STM32 is built for the other physical link, this bridge uses %s",
-                 Link::name());
+
+    const Phy phy = feeding_;
+    if (!phy_features_ok(phy, ack.features)) {
+        if (!peer_mismatch_logged_) {
+            peer_mismatch_logged_ = true;
+            ESP_LOGW(kTag, "HELLO_ACK feature bit does not match %s", phy_name(phy));
+        }
+        return;
     }
-    if (!ready_) enter_ready();
+    if (phy == Phy::Spi) note_spi_hello();
+    else if (phy == Phy::Uart) note_uart_hello();
 }
 
 void Bridge::handle_bridge_data(const uint8_t* p, uint16_t len) noexcept
@@ -403,7 +565,7 @@ void Bridge::handle_req(const netlink::FrameView& f) noexcept
 
 void Bridge::handle_baud(const netlink::FrameView& f) noexcept
 {
-    if constexpr (!Link::kRateSwitchable) {
+    if (active_ != Phy::Uart) {
         reply(f.req_id, netlink::Status::Unsupported, nullptr, 0);
         return;
     }
@@ -421,16 +583,17 @@ void Bridge::handle_baud(const netlink::FrameView& f) noexcept
     vTaskDelay(pdMS_TO_TICKS(20));   // let the response clear the peer's RX
 
     ready_ = false;
-    decoder_.reset();
-    link_->set_baud(rate);
+    uart_dec_.reset();
+    uart_.set_baud(rate);
     baud_set_ms_ = now_ms();
     last_hello_ms_ = 0;
     wifi_reported_ = !wifi_up_;
-    send_hello();
+    send_hello_on(Phy::Uart);
 }
 
 void Bridge::enter_ready() noexcept
 {
+    if (active_ == Phy::None) return;
     const uint32_t now = now_ms();
     ready_ = true;
     // Peer RX just qualified the handshake (or is about to); keep silence fresh.
@@ -451,8 +614,8 @@ void Bridge::enter_ready() noexcept
     report_wifi(wifi_up_, wifi_reason_);
     wifi_reported_ = wifi_up_;
     last_wifi_evt_ms_ = now;
-    ESP_LOGI(kTag, "link ready (%s, %lu bit/s)", Link::name(),
-             static_cast<unsigned long>(link_->baud()));
+    ESP_LOGI(kTag, "link ready (%s, %lu bit/s)", phy_name(active_),
+             static_cast<unsigned long>(phy_rate(active_)));
     ESP_LOGI(kTag, "free heap %lu bytes (min %lu)",
              static_cast<unsigned long>(esp_get_free_heap_size()),
              static_cast<unsigned long>(esp_get_minimum_free_heap_size()));
@@ -478,18 +641,18 @@ void Bridge::reset_link(bool switch_to_default_baud) noexcept
     ++resets_;
     tx_credit_ = netlink::kRxWindowBytes;
     rx_allowance_ = netlink::kRxWindowBytes;
-    decoder_.reset();
     wifi_reported_ = !wifi_up_;
     last_hello_ms_ = 0;
 #if NETBRIDGE_BLE
     ble_adv_req_id_ = 0;
 #endif
     if (ota_active_) ota_fail();
-    if (switch_to_default_baud && Link::kRateSwitchable &&
-        link_->baud() != netlink::kDefaultBaud) {
-        link_->set_baud(netlink::kDefaultBaud);
+    if (switch_to_default_baud &&
+        uart_.baud() != netlink::kDefaultBaud) {
+        uart_.set_baud(netlink::kDefaultBaud);
         baud_set_ms_ = now_ms();
     }
+    begin_listen();
 }
 
 void Bridge::report_wifi(bool up, uint8_t reason, bool log) noexcept
@@ -506,13 +669,11 @@ void Bridge::report_wifi(bool up, uint8_t reason, bool log) noexcept
         esp_wifi_get_mac(WIFI_IF_STA, e.sta_mac);
         body[0] = static_cast<uint8_t>(netlink::Evt::Up);
         std::memcpy(body + 1, &e, sizeof e);
+        // Wire EVT_UP stays; SSID/RSSI also ride host metrics — skip console
+        // (and log_forward) spam that used to print "EVT_UP … rssi …".
         send_frame(netlink::FrameType::Evt, netlink::Chan::Control, 0, 0, body,
                    static_cast<uint16_t>(1 + sizeof e));
-        if (log) {
-            ESP_LOGI(kTag, "EVT_UP %.*s ch %u rssi %d",
-                     static_cast<int>(s.ssid_len), s.ssid,
-                     static_cast<unsigned>(s.channel), static_cast<int>(s.rssi));
-        }
+        (void)log;
     } else {
         body[0] = static_cast<uint8_t>(netlink::Evt::Down);
         body[1] = reason;
@@ -524,24 +685,46 @@ void Bridge::report_wifi(bool up, uint8_t reason, bool log) noexcept
 }
 
 bool Bridge::send_frame(netlink::FrameType type, netlink::Chan chan, uint8_t flags,
-                        uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept
+                        uint16_t req_id, const uint8_t* payload, uint16_t len,
+                        Phy via) noexcept
 {
     if (len > netlink::kMaxPayload) return false;
+    Phy phy = via;
+    if (phy == Phy::None) phy = active_;
+    if (phy == Phy::None) phy = feeding_;
+    if (phy == Phy::None) return false;
+
     const size_t n = netlink::encode_frame(type, static_cast<uint8_t>(chan), flags, req_id,
                                            payload, len, tx_buf_, sizeof tx_buf_);
     if (n == 0) return false;
-    return link_->write(tx_buf_, n);
+    if (phy == Phy::Spi) return spi_.write(tx_buf_, n);
+    return uart_.write(tx_buf_, n);
+}
+
+void Bridge::send_hello_on(Phy phy) noexcept
+{
+    netlink::Hello hello{};
+    hello.version = netlink::kVersion;
+    hello.max_frame = netlink::kDefaultMaxFrame;
+    hello.features = features_for(phy);
+    send_frame(netlink::FrameType::Hello, netlink::Chan::Control, 0, 0,
+               reinterpret_cast<const uint8_t*>(&hello), sizeof hello, phy);
 }
 
 void Bridge::send_hello() noexcept
 {
     last_hello_ms_ = now_ms();
-    netlink::Hello hello{};
-    hello.version = netlink::kVersion;
-    hello.max_frame = netlink::kDefaultMaxFrame;
-    hello.features = kFeatures;
-    send_frame(netlink::FrameType::Hello, netlink::Chan::Control, 0, 0,
-               reinterpret_cast<const uint8_t*>(&hello), sizeof hello);
+    if (active_ == Phy::Spi) {
+        send_hello_on(Phy::Spi);
+        return;
+    }
+    if (active_ == Phy::Uart) {
+        send_hello_on(Phy::Uart);
+        return;
+    }
+    // Listen / UART hold: advertise on both PHYs with matching feature bits.
+    send_hello_on(Phy::Spi);
+    send_hello_on(Phy::Uart);
 }
 
 void Bridge::send_window(uint16_t bytes) noexcept
@@ -573,7 +756,7 @@ bool Bridge::wait_tx_credit(uint16_t bytes) noexcept
     const uint32_t start = now_ms();
     while (tx_credit_ < bytes) {
         if (!ready_) return false;
-        pump_uart();
+        pump_links();
         if (now_ms() - start >= 500u) return false;
         vTaskDelay(pdMS_TO_TICKS(2));
     }
@@ -671,10 +854,11 @@ void Bridge::op_wifi_scan(uint16_t req_id) noexcept
 
 void Bridge::op_stats(uint16_t req_id) noexcept
 {
+    const netlink::Decoder& dec = (active_ == Phy::Spi) ? spi_dec_ : uart_dec_;
     netlink::LinkStats st{};
     st.frames     = frames_;
-    st.crc_errors = decoder_.crc_errors();
-    st.oversize   = decoder_.oversize();
+    st.crc_errors = dec.crc_errors();
+    st.oversize   = dec.oversize();
     st.rx_bytes   = rx_bytes_;
     st.tx_bytes   = tx_bytes_;
     st.windows    = windows_;

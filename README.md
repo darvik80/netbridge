@@ -26,11 +26,11 @@ the linkd daemon on a TAP.
 | `hosts/esp32` | `netbridge_esp32`: ESP-IDF component for esp32 / esp32s3 / esp32c3 hosts with an esp_netif driver. |
 | `hosts/linux` | `netbridge-linkd`: POSIX host with a TAP interface over UART or a slave spidev. |
 | `hosts/linux-kmod` | `netbridge.ko`: Linux kernel host, an Ethernet netdev on a serdev UART or an SPI target, plus `nbctl`. |
-| `buildroot` | BR2_EXTERNAL tree: `netbridge-host` and `netbridge-kmod` packages and images for QEMU aarch64, Lichee Pi Zero and Lichee Nano. |
+| `buildroot` | BR2_EXTERNAL tree: `netbridge-host` and `netbridge-kmod` packages and a QEMU aarch64 image. |
 | `examples` | `esp32_host` (full IDF project) and `stm32` (integration example for `hosts/stm32`). |
 | `bridges/esp32c3` | ESP-IDF project and its `netbridge_esp32c3` component. |
 | `bridges/bw16` | AmebaD application, `build.sh`, and a Python flasher in `tools/`. |
-| `docs` | Wiring diagrams: the UART and SPI links per host, the ESP32-C3 bridge pinout, and the Lichee boards. |
+| `docs` | Wiring diagrams: the UART and SPI links per host, and the ESP32-C3 bridge pinout. |
 | `docker` | Container images used by `build.py --docker`. |
 | `tests` | Host unit tests for the codec and the hardware-free SDK headers. |
 
@@ -71,13 +71,14 @@ consuming firmware target, which supplies the environment they expect:
 - lwIP 2.2 (`NO_SYS=1`) headers, `netif/ethernet.h`;
 - `utils/dma_rx_ring.h`, `driver/pin.h`, `driver/uart.h` — board drivers.
 
-`NETLINK_TRANSPORT` (`uart` default, or `spi`) selects the physical link and
-sets `NETLINK_TRANSPORT_SPI` for every consumer, so the firmware and the bridge
-image agree on the handshake. The UART link is USART3 with a DMA RX ring: it
-boots at 115200 bit/s and, when both sides advertise the Baud feature, the host
-walks the rate ladder up to about 4 Mbaud, keeping the highest tier that passes
-the switch handshake and the integrity probe. The SPI link is SPI2 slave at
-5 MHz.
+`NETLINK_TRANSPORT` (`uart` default, or `spi`) selects the physical link on the
+**host** and sets `NETLINK_TRANSPORT_SPI` for that firmware. The ESP32-C3 bridge
+always dual-listens on UART and SPI and locks with SPI prefer / UART backup, so
+one bridge image works with either host build. The UART link is USART3 with a
+DMA RX ring: it boots at 115200 bit/s and, when both sides advertise the Baud
+feature, the host walks the rate ladder up to about 4 Mbaud, keeping the highest
+tier that passes the switch handshake and the integrity probe. The SPI link is
+SPI2 slave at 5 MHz.
 
 A firmware project pulls the component in with FetchContent:
 
@@ -253,67 +254,6 @@ a bridge or a test harness attaches without hardware. `eth0` stays the
 management interface; run `udhcpc -i nb0` once the bridge associates. The
 kernel carries TUN, spidev/spi-slave and GPIO sysfs; the virt machine has no
 SPI controller, so the SPI transport is exercised on real hardware only.
-
-### Lichee Pi Zero and Lichee Nano
-
-Two Allwinner boards get their own defconfig, and both run the kernel host: the
-external DTS patch adds a serdev child under UART1 for the module to bind, and
-leaves UART0 as the boot console. There is no port to name and no daemon to
-configure — the device tree *is* the link configuration:
-
-```sh
-make -C /path/to/buildroot BR2_EXTERNAL="$PWD/buildroot" netbridge_licheepi_zero_defconfig
-make -C /path/to/buildroot BR2_EXTERNAL="$PWD/buildroot" netbridge_licheepi_nano_defconfig
-```
-
-Build one board at a time: each defconfig resets the Buildroot configuration,
-so use a separate output directory (`O=`) or a separate tree to keep both.
-
-| Board | SoC | Image | Link pins | Console |
-|-------|-----|-------|-----------|---------|
-| Lichee Pi Zero | V3s | `output/images/sdcard.img` (SD card) | PE21 TX / PE22 RX (header IO-E21/IO-E22) | UART0 PB8/PB9 |
-| Lichee Nano | F1C100s | `output/images/flash.bin` (SPI NOR, FEL mode) | PA3 TX / PA2 RX | UART0 PE0/PE1 |
-
-![Lichee Pi Zero UART link](docs/licheepi-zero-link.svg)
-
-![Lichee Nano UART link](docs/licheepi-nano-link.svg)
-
-The Zero image follows the upstream sipeed board layout (u-boot, FAT boot
-partition, ext4 root). The Nano image is the upstream 16 MB SPI-flash layout
-(u-boot, DTB, 5 MB kernel, JFFS2 root); the kernel fragment re-enables the
-network stack that the size-tuned sipeed fragment turns off. Flash it with
-`sunxi-fel` as described in `board/sipeed/licheepi_nano/readme.txt` in Buildroot.
-
-Both boards install `netbridge.ko` and `nbctl`, and the `SERIAL_DEV_BUS` and
-`SERIAL_DEV_CTRL_TTYPORT` options the module needs come from the package and from
-the board fragments; the module and the client are C, so the internal toolchain no
-longer needs C++ on the size-tuned Nano image. Both board overlays share the init
-script with the QEMU image (`board/common/rootfs-overlay`) and add only their own
-`/etc/default/netbridge`, which the module ignores.
-
-After the board boots, `ip link` shows `nb0` and the link comes up on its own;
-`nbctl status nb0` reports the handshake, the line rate and the bridge
-association, and the network itself starts with `udhcpc -i nb0`. Wi-Fi is
-provisioned once, with the passphrase typed at the prompt rather than passed as an
-argument:
-
-```sh
-nbctl scan nb0
-nbctl provision nb0 MySSID
-```
-
-The bridge keeps the credentials in its own flash and reconnects after a reboot,
-so the board holds no secrets on disk.
-
-There is no SPI wiring for these two boards because there is nothing to wire: the
-netbridge SPI transport needs the host to answer as a target, and the Allwinner
-SPI block on both SoCs — `spi0` on the V3s, `spi0`/`spi1` on the F1C100s, all
-`allwinner,sun8i-h3-spi` — is driven by `spi-sun4i`, which registers a master and
-implements no target mode. On the Nano SPI0 (PC0–PC3) is the on-board 16 MB boot
-NOR, and the V3s has only that one block, also on PC0–PC3. The picture such a
-line would take is `docs/linux-spi-link.svg`; it belongs to a board with a
-target-capable controller, and these two are not it. The UART transport,
-including the baud ladder, is what the defconfigs set up.
 
 ## Builds
 

@@ -11,14 +11,13 @@ namespace {
 
 constexpr const char* kTag = "app";
 
-Link     g_link;
-WifiSta  g_wifi;
-Bridge   g_bridge;
+WifiSta g_wifi;
+Bridge  g_bridge;
 
 void bridge_task(void*) noexcept
 {
-    ESP_LOGI(kTag, "netlink task running, %s %lu bit/s", Link::name(),
-             static_cast<unsigned long>(g_link.baud()));
+    ESP_LOGI(kTag, "netlink task running (dual-listen %s+%s)",
+             SpiLink::name(), UartLink::name());
     g_bridge.run();
 }
 
@@ -33,10 +32,6 @@ extern "C" void app_main()
     }
     ESP_ERROR_CHECK(err);
 
-    if (!g_link.init(kLinkBootRate)) {
-        ESP_LOGE(kTag, "%s init failed", Link::name());
-        return;
-    }
     if (!g_wifi.start()) {
         ESP_LOGE(kTag, "Wi-Fi station init failed");
         return;
@@ -45,7 +40,7 @@ extern "C" void app_main()
         ESP_LOGW(kTag, "no credentials in NVS; waiting for WIFI_CONFIG");
     }
 
-    g_bridge.init(&g_link, &g_wifi);
+    g_bridge.init(&g_wifi);
     log_forward_start(&g_bridge);
 
     if (xTaskCreate(&bridge_task, "netlink", 8192, nullptr, 5, nullptr) != pdPASS) {

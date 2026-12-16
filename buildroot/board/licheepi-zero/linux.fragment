@@ -1,6 +1,0 @@
-# netbridge kernel host: the Ethernet interface is bound to a serdev slave of the
-# UART the device tree describes, which needs the serial core to register its ports
-# as serdev controllers. =y keeps the host available before the rootfs is mounted.
-# A daemon-based image would also need CONFIG_TUN, which sunxi_defconfig leaves out.
-CONFIG_SERIAL_DEV_BUS=y
-CONFIG_SERIAL_DEV_CTRL_TTYPORT=y

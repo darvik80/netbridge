@@ -2,26 +2,15 @@
 #define LINK_H
 
 /**
- * @brief Physical link of the netlink bridge, chosen at build time.
+ * @brief Physical links of the netlink bridge.
  *
- * UART and SPI carry the same framed stream but are mutually exclusive: the
- * STM32 firmware must be built for the same link. The two classes share the
- * init/poll/read/write/baud surface the bridge uses.
+ * The C3 bridge dual-listens on UART1 and SPI2, then locks to whichever host
+ * completes HELLO first with a hard SPI-prefer / UART-backup policy. Hosts
+ * (STM32 / ESP / Linux) remain single-PHY builds.
  */
 
 #include "netlink/net_link_config.h"
-#include "netlink/net_link_proto.h"
-
-#if NETLINK_TRANSPORT_SPI
 #include "spi_link.h"
-using Link = SpiLink;
-#else
 #include "uart_link.h"
-using Link = UartLink;
-#endif
-
-/** @brief Initial rate: the UART boot baud or the fixed SPI clock. */
-constexpr uint32_t kLinkBootRate =
-    NETLINK_TRANSPORT_SPI ? netlink::kSpiClockHz : netlink::kDefaultBaud;
 
 #endif // LINK_H

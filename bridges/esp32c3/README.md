@@ -20,10 +20,14 @@ that routes the link elsewhere needs the constants changed and a rebuild.
 
 ## Transports
 
-`NETLINK_TRANSPORT` (`uart` by default, or `spi`) selects `uart_link.cpp` or
-`spi_link.cpp` and publishes `NETLINK_TRANSPORT_SPI` to the component. Both ends of one bench
-must be built with the same value: the feature bit `Spi` is compared during the handshake, so
-a mismatch is reported rather than silently mis-framed.
+The bridge image always includes **both** `uart_link.cpp` and `spi_link.cpp`. At
+boot it dual-listens on UART1 and SPI2, then locks to the first valid HELLO with
+a hard **SPI prefer / UART backup** policy: a SPI Hello locks immediately; a UART
+Hello starts a short hold (~1.5 s) so a concurrent SPI peer can still win. After
+lock, only the active PHY carries data; the other is flushed and (for SPI) stops
+clocking. Host firmware remains a single-PHY build (`NETLINK_TRANSPORT=uart|spi`)
+and advertises the matching `Spi` feature bit — the bridge answers with features
+for that PHY only.
 
 ## Wiring to an STM32 host
 
@@ -102,7 +106,7 @@ a host can tell a power cycle from a watchdog.
 
 ## Protocol parameters
 
-- Features advertised: `Log | Stats | Ota`, plus `Baud` on UART or `Spi` on SPI.
+- Features advertised after lock: `Log | Stats | Ota`, plus `Baud` on UART or `Spi` on SPI.
 - Payload 1520 bytes, receive window 4096 bytes of credit, HELLO every 500 ms until answered,
   PING every 1000 ms, window refresh every 500 ms, link reset after 3000 ms of silence.
 - OTA is real: `esp_ota_begin` / `write` / `end` into the inactive slot with a SHA-256
@@ -111,15 +115,16 @@ a host can tell a power cycle from a watchdog.
 ## Build
 
 ```sh
-idf.py -C bridges/esp32c3/app -DNETLINK_TRANSPORT=uart build
-python tools/build.py c3 --transport both          # both PHYs, native toolchain
+idf.py -C bridges/esp32c3/app build
+python tools/build.py c3                           # dual-listen image, native toolchain
 python tools/build.py c3 --docker                  # inside espressif/idf:v5.5.1
 ```
 
 `tools/build.py` finds IDF through `IDF_PATH` or `~/.espressif/idf-env.json`, preferring a
-5.5.x install, and keeps one build directory per transport and platform so a Windows and a
+5.5.x install, and keeps one build directory per platform so a Windows and a
 Linux build never share a CMake cache. The Docker route takes the image from
-`NETBRIDGE_IDF_IMAGE` if the default is not available.
+`NETBRIDGE_IDF_IMAGE` if the default is not available. Host-side `--transport uart|spi`
+still applies to BW16 and STM32 consumers; the C3 bridge ignores it and always builds dual.
 
 ## Flash
 

@@ -41,12 +41,11 @@ then `set_wifi_cb()` so DHCP starts and stops with the bridge's association.
 
 ## Choosing the transport
 
-`NETLINK_TRANSPORT` (`uart` by default, or `spi`) decides which source is compiled in and
-sets `NETLINK_TRANSPORT_SPI` for every consumer, so the firmware and the bridge image are
-built for the same PHY. The transport advertises itself with the `Spi` feature bit, and a
-peer built for the other line is named once in a warning when the feature bits disagree:
-the framing is identical on either wire, so a moved cable costs a log line rather than the
-link. Only UART has a rate to negotiate; an SPI line is fixed.
+`NETLINK_TRANSPORT` (`uart` by default, or `spi`) decides which source is compiled into
+this host firmware and sets `NETLINK_TRANSPORT_SPI`. The ESP32-C3 bridge dual-listens and
+locks to whichever PHY the host uses (SPI preferred when both answer). The transport
+advertises itself with the `Spi` feature bit; a Hello on the wrong PHY is ignored. Only
+UART has a rate to negotiate; an SPI line is fixed.
 
 ## UART: USART3
 

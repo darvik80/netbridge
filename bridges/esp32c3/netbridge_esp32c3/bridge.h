@@ -21,15 +21,15 @@ class WifiSta;
 /**
  * @brief ESP32-C3 side of the netlink bridge.
  *
- * Owns framing and the HELLO handshake, both byte-credit windows, the 802.3
- * data path between the physical link and the Wi-Fi station, and the control
- * operations (Wi-Fi, statistics, OTA). Only the bridge task calls the protocol
- * methods.
+ * Dual-listens on UART1 and SPI2 until a host HELLO locks the PHY (SPI wins
+ * immediately; UART waits a short hold so a concurrent SPI peer can take
+ * over). After lock, framing, credit windows, Wi-Fi bridging and control ops
+ * run on the active link only.
  */
 class Bridge {
 public:
-    /** @brief Bind the transport and the station; resets all protocol state. */
-    void init(Link* link, WifiSta* wifi) noexcept;
+    /** @brief Bind the station; owns both PHYs and resets protocol state. */
+    void init(WifiSta* wifi) noexcept;
 
     /** @brief Main loop; never returns. */
     [[noreturn]] void run() noexcept;
@@ -38,10 +38,14 @@ public:
     void log_line(const char* text, size_t len) noexcept;
 
 private:
+    enum class Phy : uint8_t { None = 0, Spi = 1, Uart = 2 };
+
     static constexpr uint32_t kHelloPeriodMs = 500u;
     static constexpr uint32_t kSilenceMs     = 3000u;
     static constexpr uint32_t kPingPeriodMs  = 1000u;
     static constexpr uint32_t kReconnectMs   = 5000u;
+    /** @brief UART Hello hold before locking so SPI can still win. */
+    static constexpr uint32_t kUartHoldMs    = 1500u;
     // A rate switch is a two-sided operation: if no HELLO_ACK completes within
     // this grace period, fall back to the default rate so the peer can reach us
     // again. Without it a failed switch would strand both ends on one rate.
@@ -49,10 +53,8 @@ private:
     // Absolute credit windows: re-granting on a timer recovers the window after
     // a frame lost on the wire, which would otherwise starve the peer.
     static constexpr uint32_t kWindowRefreshMs = 500u;
-    static constexpr uint16_t kFeatures =
-        (Link::kRateSwitchable ? static_cast<uint16_t>(netlink::kFeatureBaud) : 0u)
-        | (NETLINK_TRANSPORT_SPI ? static_cast<uint16_t>(netlink::kFeatureSpi) : 0u)
-        | netlink::kFeatureLog | netlink::kFeatureStats | netlink::kFeatureOta
+    static constexpr uint16_t kBaseFeatures =
+        netlink::kFeatureLog | netlink::kFeatureStats | netlink::kFeatureOta
 #if NETBRIDGE_BLE
         | netlink::kFeatureBle
 #endif
@@ -71,7 +73,7 @@ private:
     static esp_err_t s_wifi_rx(void* buffer, uint16_t len, void* eb) noexcept;
     static void s_rx_hook(void* ctx) noexcept;
 
-    void pump_uart() noexcept;
+    void pump_links() noexcept;
     void drain_wifi_rx() noexcept;
     void poll_wifi(uint32_t now) noexcept;
     void timers(uint32_t now) noexcept;
@@ -84,14 +86,25 @@ private:
     void handle_req(const netlink::FrameView& f) noexcept;
     void handle_baud(const netlink::FrameView& f) noexcept;
 
+    bool phy_features_ok(Phy phy, uint16_t features) const noexcept;
+    uint16_t features_for(Phy phy) const noexcept;
+    const char* phy_name(Phy phy) const noexcept;
+    uint32_t phy_rate(Phy phy) const noexcept;
+
+    void note_spi_hello() noexcept;
+    void note_uart_hello() noexcept;
+    void lock_phy(Phy phy) noexcept;
     void enter_ready() noexcept;
     void reset_link(bool switch_to_default_baud) noexcept;
+    void begin_listen() noexcept;
     void report_wifi(bool up, uint8_t reason, bool log = true) noexcept;
     void hook_sta_rx() noexcept;
 
     bool send_frame(netlink::FrameType type, netlink::Chan chan, uint8_t flags,
-                    uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept;
+                    uint16_t req_id, const uint8_t* payload, uint16_t len,
+                    Phy via = Phy::None) noexcept;
     void send_hello() noexcept;
+    void send_hello_on(Phy phy) noexcept;
     void send_window(uint16_t bytes) noexcept;
     void send_pong(uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept;
     void reply(uint16_t req_id, netlink::Status st,
@@ -117,13 +130,19 @@ private:
                            const uint8_t*& uuid, uint8_t& uuid_len) noexcept;
 #endif
 
-    Link*           link_ = nullptr;
+    UartLink        uart_{};
+    SpiLink         spi_{};
     WifiSta*        wifi_ = nullptr;
 #if NETBRIDGE_BLE
     BridgeBle       ble_{};
     uint16_t        ble_adv_req_id_ = 0;
 #endif
-    netlink::Decoder decoder_;
+    netlink::Decoder uart_dec_{};
+    netlink::Decoder spi_dec_{};
+
+    Phy      active_ = Phy::None;
+    Phy      feeding_ = Phy::None;
+    uint32_t uart_hold_ms_ = 0; ///< 0 = no UART hold pending.
 
     bool     ready_ = false;
     uint32_t last_rx_ms_ = 0;

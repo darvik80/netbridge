@@ -129,25 +129,10 @@ the kernel copy is zeroed when the module unloads.
 
 ## Boards that run this host
 
-The Buildroot tree ships two images that use the module rather than the daemon, and in both
-cases the external device-tree patch is what configures the link.
-
-![Lichee Pi Zero UART link](../../docs/licheepi-zero-link.svg)
-
-![Lichee Nano UART link](../../docs/licheepi-nano-link.svg)
-
-| Board | SoC | Link pins | Console |
-|-------|-----|-----------|---------|
-| Lichee Pi Zero | V3s | PE21 TX / PE22 RX (header IO-E21/IO-E22) | UART0 PB8/PB9 |
-| Lichee Nano | F1C100s | PA3 TX / PA2 RX | UART0 PE0/PE1 |
-
-After the board boots, `ip link` shows `nb0`, the link comes up on its own, and
-`udhcpc -i nb0` starts the network. Neither SoC has an SPI line to draw: the V3s carries a
-single SPI block and the F1C100s two, all of them `allwinner,sun8i-h3-spi`, and the mainline
-driver for that compatible — `spi-sun4i` — registers a master and has no target mode, while
-the netbridge SPI transport asks the host to answer as the target. The Nano's SPI0 (PC0–PC3)
-is also the on-board 16 MB boot NOR. The SPI diagram above therefore describes a different
-board; on these two the link is UART, with the ladder.
+The Buildroot tree ships a QEMU aarch64 image that prefers the module when the
+board installs it (see the root README). Bind the serdev child under your board's
+UART in the device tree the same way the QEMU image does; after boot `ip link`
+shows `nb0`, and `udhcpc -i nb0` starts the network once the bridge associates.
 
 ## Timing
 

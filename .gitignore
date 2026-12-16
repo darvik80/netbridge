@@ -5,10 +5,19 @@ buildroot/output/
 out/
 tools/dist/
 .idea/
+cmake-build-*/
 __pycache__/
 *.pyc
 sdkconfig
 sdkconfig.old
+
+# Local build / flash / monitor dumps
+*.log
+bridges/esp32c3/app/build/
+bridges/esp32c3/app/sdkconfig
+bridges/esp32c3/app/sdkconfig.old
+bridges/bw16/_build_once.sh
+bridges/bw16/out/
 
 # kbuild output from an in-tree module build, and the client it also produces
 *.o

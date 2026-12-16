@@ -42,6 +42,9 @@ public:
     /** @brief Drain the transmitter, then apply @p baud and flush stale RX. */
     bool set_baud(uint32_t baud) noexcept;
 
+    /** @brief Discard buffered RX (after PHY unlock / switch). */
+    void flush() noexcept;
+
     /** @brief Current line rate in bit/s. */
     uint32_t baud() const noexcept { return baud_; }
 

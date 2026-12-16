@@ -46,6 +46,18 @@ public:
      */
     bool init(uint32_t sck_hz) noexcept;
 
+    /**
+     * @brief Allow or stop new transfers (probes and TX).
+     *
+     * When disabled, poll() still collects completed DMA slots so the driver
+     * does not stall, but no new clocking is started. Used when the bridge
+     * locks onto UART as the active PHY.
+     */
+    void set_enabled(bool on) noexcept;
+
+    /** @brief true while new transfers are allowed. */
+    bool enabled() const noexcept { return enabled_; }
+
     /** @brief Collect completed transfers, publish RX, refill and requeue TX. */
     void poll() noexcept;
 
@@ -54,6 +66,9 @@ public:
 
     /** @brief Queue @p len bytes; false when the outgoing stream is full. */
     bool write(const uint8_t* data, size_t len) noexcept;
+
+    /** @brief Drop pending TX/RX rings (after PHY unlock / switch). */
+    void flush() noexcept;
 
     /** @brief Refused: the master owns the fixed clock. */
     bool set_baud(uint32_t) noexcept { return false; }
@@ -76,6 +91,7 @@ private:
 
     spi_device_handle_t dev_ = nullptr;
     uint32_t sck_hz_ = 0;
+    bool     enabled_ = true;
 
     spi_transaction_t trans_[kSlots]{};
     uint8_t tx_buf_[kSlots][kChunk]{};

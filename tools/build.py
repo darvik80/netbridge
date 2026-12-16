@@ -2,11 +2,12 @@
 
   python tools/build.py bootstrap          # pinned toolchains into .toolchains
   python tools/build.py tests              # host unit tests (build + ctest)
-  python tools/build.py c3                 # ESP32-C3 image, UART and SPI
+  python tools/build.py c3                 # ESP32-C3 dual-listen image (UART+SPI)
   python tools/build.py bw16               # BW16 image set (WSL on Windows)
   python tools/build.py all                # bootstrap + tests + both bridges
 
-Transports can be limited with --transport uart|spi (default: both).
+BW16 transports can be limited with --transport uart|spi (default: both).
+The C3 bridge always builds dual-listen.
 
 --docker runs the C3 and BW16 builds in Linux containers instead of the host:
 the C3 builds use the espressif/idf image, BW16 uses docker/bw16.Dockerfile
@@ -133,9 +134,10 @@ def run_tests(jobs: int) -> None:
     run(["ctest", "--test-dir", str(build), "--output-on-failure"], cwd=REPO)
 
 
-def run_c3(transport: str, jobs: int, use_docker: bool = False) -> None:
+def run_c3(jobs: int, use_docker: bool = False) -> None:
+    """Build the dual-listen C3 bridge (UART+SPI). Transport arg is unused."""
     if use_docker:
-        run_c3_docker(transport)
+        run_c3_docker()
         return
     idf = find_idf()
     if idf is None:
@@ -143,8 +145,8 @@ def run_c3(transport: str, jobs: int, use_docker: bool = False) -> None:
             "ESP-IDF 5.5 is required for the ESP32-C3 image: install it with "
             "the Espressif installer or set IDF_PATH")
     app = REPO / "bridges" / "esp32c3" / "app"
-    build = REPO / "build" / f"c3-{transport}-{PLAT_TAG}"
-    args = f'-C "{app}" -B "{build}" -DNETLINK_TRANSPORT={transport} build'
+    build = REPO / "build" / f"c3-dual-{PLAT_TAG}"
+    args = f'-C "{app}" -B "{build}" build'
     if IS_WINDOWS:
         # export.bat refuses to run while MSYSTEM is set; a small batch file
         # also keeps the idf.py quoting away from cmd's command-line rules.
@@ -162,21 +164,20 @@ def run_c3(transport: str, jobs: int, use_docker: bool = False) -> None:
         cmd = f'. "{export}" >/dev/null 2>&1 && idf.py {args}'
         run(["bash", "-lc", cmd], cwd=REPO)
     log_image = build / "netbridge_esp32c3_app.bin"
-    print(f"C3 {transport}: {log_image if log_image.is_file() else build}", flush=True)
+    print(f"C3 dual: {log_image if log_image.is_file() else build}", flush=True)
 
 
-def run_c3_docker(transport: str) -> None:
-    build = f"build/c3-{transport}-docker"
+def run_c3_docker() -> None:
+    build = "build/c3-dual-docker"
     cmd = [
         "docker", "run", "--rm", *docker_as_user(),
         *docker_mount(REPO, "/work"),
         "-w", "/work", IDF_IMAGE,
-        "idf.py", "-C", "bridges/esp32c3/app", "-B", build,
-        f"-DNETLINK_TRANSPORT={transport}", "build",
+        "idf.py", "-C", "bridges/esp32c3/app", "-B", build, "build",
     ]
     run(cmd, cwd=REPO)
     image = REPO / build / "netbridge_esp32c3_app.bin"
-    print(f"C3 {transport}: {image if image.is_file() else build}", flush=True)
+    print(f"C3 dual: {image if image.is_file() else build}", flush=True)
 
 
 def wsl_path(p: Path) -> str:
@@ -274,8 +275,7 @@ def main() -> int:
     if args.command in ("tests", "all"):
         run_tests(args.jobs)
     if args.command in ("c3", "all"):
-        for t in transports(args.transport):
-            run_c3(t, args.jobs, args.docker)
+        run_c3(args.jobs, args.docker)
     if args.command in ("bw16", "all"):
         for t in transports(args.transport):
             run_bw16(t, args.docker)

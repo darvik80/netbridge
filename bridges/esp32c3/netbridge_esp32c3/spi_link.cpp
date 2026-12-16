@@ -57,6 +57,7 @@ bool SpiLink::init(uint32_t sck_hz) noexcept
     }
 
     sck_hz_ = sck_hz;
+    enabled_ = true;
     for (int i = 0; i < kSlots; ++i)
         std::memset(tx_buf_[i], 0, kChunk);
 
@@ -66,6 +67,21 @@ bool SpiLink::init(uint32_t sck_hz) noexcept
     return true;
 }
 
+void SpiLink::set_enabled(bool on) noexcept
+{
+    enabled_ = on;
+    if (!on) {
+        tx_head_ = tx_tail_;
+        last_probe_ms_ = now_ms();
+    }
+}
+
+void SpiLink::flush() noexcept
+{
+    tx_head_ = tx_tail_ = 0;
+    rx_head_ = rx_tail_ = 0;
+}
+
 void SpiLink::poll() noexcept
 {
     for (;;) {
@@ -73,7 +89,7 @@ void SpiLink::poll() noexcept
         if (spi_device_get_trans_result(dev_, &t, 0) != ESP_OK || !t) break;
         service(t);
     }
-    pump(now_ms());
+    if (enabled_) pump(now_ms());
 }
 
 void SpiLink::service(spi_transaction_t* t) noexcept

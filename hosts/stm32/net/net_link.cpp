@@ -352,12 +352,8 @@ void NetLink::handle_control(const netlink::FrameView& f) noexcept
                 std::memcpy(wifi_up_.sta_mac, up.sta_mac, sizeof wifi_up_.sta_mac);
                 const bool was_up = wifi_is_up_;
                 wifi_is_up_ = true;
-                if (!was_up) {
-                    LOG_INFO("net", "wifi up: %s ch %u rssi %d dBm",
-                             wifi_up_.ssid, static_cast<unsigned>(wifi_up_.channel),
-                             static_cast<int>(wifi_up_.rssi));
-                    if (wifi_cb_) wifi_cb_(true, wifi_cb_ctx_);
-                }
+                // SSID/ch/rssi land in host metrics; skip the duplicate INFO line.
+                if (!was_up && wifi_cb_) wifi_cb_(true, wifi_cb_ctx_);
             }
             break;
         case netlink::Evt::Down:
@@ -554,9 +550,7 @@ netlink::Status NetLink::wifi_status(netlink::WifiStatusReply& out) noexcept
             std::memcpy(wifi_up_.sta_mac, out.sta_mac, sizeof wifi_up_.sta_mac);
             if (!wifi_is_up_) {
                 wifi_is_up_ = true;
-                LOG_INFO("net", "wifi up: %s ch %u rssi %d dBm",
-                         wifi_up_.ssid, static_cast<unsigned>(wifi_up_.channel),
-                         static_cast<int>(wifi_up_.rssi));
+                // SSID/ch/rssi land in host metrics; skip the duplicate INFO line.
                 if (wifi_cb_) wifi_cb_(true, wifi_cb_ctx_);
             }
         }

@@ -1,25 +1,14 @@
 # Reusable ESP32-C3 netlink bridge component.
 #
-# NETLINK_TRANSPORT selects the physical link. Both ends of one bench must use
-# the same value; the STM32 side is configured with the same option name.
-
-set(NETLINK_TRANSPORT "uart" CACHE STRING
-    "netlink physical link: uart (UART1) or spi (SPI2 master)")
-if(NOT NETLINK_TRANSPORT MATCHES "^(uart|spi)$")
-    message(FATAL_ERROR "NETLINK_TRANSPORT must be uart or spi")
-endif()
+# The bridge dual-listens on UART1 and SPI2, then locks to the host PHY
+# (SPI preferred, UART backup). Hosts remain single-PHY builds.
 
 option(NETBRIDGE_BLE "Build NimBLE host-driven GATT (FeatureBle)" ON)
 
-if(NETLINK_TRANSPORT STREQUAL "spi")
-    set(NETLINK_LINK_SRC "spi_link.cpp")
-else()
-    set(NETLINK_LINK_SRC "uart_link.cpp")
-endif()
-
 set(NETBRIDGE_SRCS
     "bridge.cpp"
-    "${NETLINK_LINK_SRC}"
+    "uart_link.cpp"
+    "spi_link.cpp"
     "wifi_sta.cpp"
     "log_forward.cpp"
     "../../../proto/netlink/net_link_codec.cpp")
@@ -38,9 +27,6 @@ idf_component_register(
     REQUIRES ${NETBRIDGE_REQUIRES}
 )
 
-if(NETLINK_TRANSPORT STREQUAL "spi")
-    target_compile_definitions(${COMPONENT_LIB} PUBLIC NETLINK_TRANSPORT_SPI=1)
-endif()
 if(NETBRIDGE_BLE)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC NETBRIDGE_BLE=1)
 else()
@@ -50,7 +36,5 @@ endif()
 # Master-side SPI clock; must match host CONFIG_NETBRIDGE_SPI_CLOCK_HZ.
 set(NETLINK_SPI_CLOCK_HZ "5000000" CACHE STRING
     "SPI SCK Hz for the netlink master (bridge)")
-if(NETLINK_TRANSPORT STREQUAL "spi")
-    target_compile_definitions(${COMPONENT_LIB} PUBLIC
-        NETLINK_SPI_CLOCK_HZ=${NETLINK_SPI_CLOCK_HZ})
-endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC
+    NETLINK_SPI_CLOCK_HZ=${NETLINK_SPI_CLOCK_HZ})

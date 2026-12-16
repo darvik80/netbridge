@@ -66,3 +66,8 @@ bool UartLink::set_baud(uint32_t baud) noexcept
     baud_ = baud;
     return true;
 }
+
+void UartLink::flush() noexcept
+{
+    uart_flush_input(kPort);
+}

@@ -3,12 +3,12 @@
 
 /**
  * @file net_link_config.h
- * @brief Build-time choice of the netlink physical link.
+ * @brief Build-time choice of the netlink physical link on hosts.
  *
- * The UART and the SPI link carry the same COBS/CRC frame stream but cannot be
- * active at once: they are built as mutually exclusive firmwares. Both ends of
- * one bench must be built with the same NETLINK_TRANSPORT value and the same
- * NETLINK_SPI_CLOCK_HZ (master drives the clock; slave only reports it).
+ * UART and SPI carry the same COBS/CRC frame stream. Host firmwares
+ * (STM32 / ESP / Linux) pick one PHY via NETLINK_TRANSPORT. The ESP32-C3
+ * bridge dual-listens and locks at runtime (SPI prefer / UART backup) using
+ * the same NETLINK_SPI_CLOCK_HZ on the SPI side.
  */
 
 #include <cstdint>
