@@ -21,8 +21,8 @@
  * input is high, or as a keepalive probe when the bus has been idle. Unused
  * transmit bytes are 0x00 delimiters that the peer's COBS decoder ignores.
  *
- * GPIO10-equivalent wiring on the BW16-Kit: PA12 MOSI, PA13 MISO, PA14 SCK,
- * PA15 CS, PA30 READY input from the STM32 PC0.
+ * GPIO wiring on the BW16-Kit: PA12 MOSI, PA13 MISO, PA14 SCK, PA15 CS,
+ * PA26 READY input (ESP32-S3 host GPIO11; was PA30 / PA25 / GPIO10).
  */
 class Bw16Spi {
 public:

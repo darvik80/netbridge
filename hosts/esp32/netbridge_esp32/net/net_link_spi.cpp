@@ -39,7 +39,9 @@ bool NetLinkSpi::init(uint32_t) noexcept
 
     gpio_config_t ready{};
     ready.pin_bit_mask = 1ULL << kReadyPin;
-    ready.mode = GPIO_MODE_OUTPUT;
+    // INPUT_OUTPUT so gpio_get_level() reflects the driven value. Pure OUTPUT
+    // mode returns 0 on read and made READY look broken (false MISMATCH).
+    ready.mode = GPIO_MODE_INPUT_OUTPUT;
     ready.pull_up_en = GPIO_PULLUP_DISABLE;
     ready.pull_down_en = GPIO_PULLDOWN_DISABLE;
     ready.intr_type = GPIO_INTR_DISABLE;
@@ -56,7 +58,9 @@ bool NetLinkSpi::init(uint32_t) noexcept
         trans_[i].user = reinterpret_cast<void*>(static_cast<uintptr_t>(i));
     }
 
-    BaseType_t ok = xTaskCreate(task_entry, "netlink.spi", 3072, this, 21, nullptr);
+    // Keep below typical Wi-Fi/LwIP priorities so a busy slave cannot monopolize
+    // a core when the master clocks continuously (READY stuck high / noise).
+    BaseType_t ok = xTaskCreate(task_entry, "netlink.spi", 3072, this, 10, nullptr);
     if (ok != pdPASS) {
         ESP_LOGE(kTag, "cannot start the SPI task");
         return false;
@@ -78,6 +82,10 @@ void NetLinkSpi::run() noexcept
 {
     arm_up_to(1);
 
+    TickType_t last_stats = xTaskGetTickCount();
+    uint32_t xfers = 0;
+    uint32_t ready_hi_xfers = 0;
+
     for (;;) {
         spi_slave_transaction_t* t = nullptr;
         if (spi_slave_get_trans_result(kHost, &t, portMAX_DELAY) != ESP_OK || !t) {
@@ -85,11 +93,35 @@ void NetLinkSpi::run() noexcept
         }
         if (armed_ > 0) --armed_;
         publish(t);
+        ++xfers;
+        if (ready_level_) ++ready_hi_xfers;
 
         // While data is queued or in flight the master's whole four-slot queue
         // must stay covered; when idle a single armed chunk absorbs the probe.
         const bool pending = update_ready();
         arm_up_to(pending ? kSlots : 1);
+
+        const TickType_t now = xTaskGetTickCount();
+        if ((now - last_stats) >= pdMS_TO_TICKS(5000)) {
+            const uint32_t tx_q = tx_head_ - tx_tail_;
+            const uint32_t rx_q = rx_head_ - rx_tail_;
+            const int want = ready_level_ ? 1 : 0;
+            const int pin = gpio_get_level(kReadyPin);
+            // Idle probe is ~2/s (500 ms). Thousands/s ⇒ master ignores READY.
+            ESP_LOGD(kTag,
+                     "READY gpio%d want=%d pin=%d%s xfer=%lu/5s (hi=%lu) txq=%lu rxq=%lu drop=%lu armed=%d",
+                     static_cast<int>(kReadyPin), want, pin,
+                     (want != pin) ? " MISMATCH" : "",
+                     static_cast<unsigned long>(xfers),
+                     static_cast<unsigned long>(ready_hi_xfers),
+                     static_cast<unsigned long>(tx_q),
+                     static_cast<unsigned long>(rx_q),
+                     static_cast<unsigned long>(rx_dropped_),
+                     armed_);
+            xfers = 0;
+            ready_hi_xfers = 0;
+            last_stats = now;
+        }
     }
 }
 

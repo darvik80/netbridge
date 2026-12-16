@@ -35,9 +35,11 @@ bool Bw16Spi::init() noexcept
 
     init_hal();
 
-    gpio_init(&ready_, PA_30);
+    gpio_init(&ready_, PA_26);
     gpio_dir(&ready_, PIN_INPUT);
-    gpio_mode(&ready_, PullNone);
+    // Pull-down: a floating READY reads as high and the master clocks forever
+    // (ESP TWDT on netlink). Wired GPIO10→PA26 still drives the line.
+    gpio_mode(&ready_, PullDown);
 
     initialized_ = true;
     return true;

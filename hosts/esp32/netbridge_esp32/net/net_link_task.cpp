@@ -105,7 +105,13 @@ void NetLinkTask::run() noexcept
         baud_ = link_.baud();
         credit_ = link_.tx_credit();
 
-        vTaskDelay(pdMS_TO_TICKS(2));
+        // FREERTOS_HZ=100 ⇒ pdMS_TO_TICKS(2)==0 ⇒ busy-loop, IDLE1 TWDT.
+        // At least one tick so IDLE runs on this core.
+        TickType_t pause = pdMS_TO_TICKS(10);
+        if (pause < 1) {
+            pause = 1;
+        }
+        vTaskDelay(pause);
     }
 
     task_ = nullptr;
@@ -154,6 +160,11 @@ bool NetLinkTask::build_netif() noexcept
         netif_ = nullptr;
         return false;
     }
+
+    // Attach only wires the driver. Without start, netif_add() never runs,
+    // so netif->input stays NULL and the first RX frame jumps to 0x0
+    // (InstrFetchProhibited) after dhcp_start also fails on the unbound if.
+    esp_netif_action_start(netif_, nullptr, 0, nullptr);
 
     ESP_LOGI(kTag, "netif NETBRIDGE_DEF hw %02x:%02x:%02x:%02x:%02x:%02x",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
@@ -282,6 +293,25 @@ void NetLinkTask::on_wifi(bool up) noexcept
 
     if (!netif_) return;
     if (up) {
+        // Same as STM32/Linux hosts: adopt the bridge STA MAC so DHCP/ARP
+        // replies for the associated station land on this netif.
+        uint8_t mac[6]{};
+        portENTER_CRITICAL(&wifi_mux_);
+        std::memcpy(mac, wifi_up_.sta_mac, sizeof mac);
+        portEXIT_CRITICAL(&wifi_mux_);
+        bool mac_set = false;
+        for (uint8_t b : mac) {
+            if (b != 0) {
+                mac_set = true;
+                break;
+            }
+        }
+        if (mac_set) {
+            std::memcpy(glue_.mac, mac, sizeof mac);
+            if (esp_netif_set_mac(netif_, mac) != ESP_OK) {
+                ESP_LOGW(kTag, "cannot adopt bridge STA MAC");
+            }
+        }
         esp_netif_action_connected(netif_, nullptr, 0, nullptr);
     } else {
         esp_netif_action_disconnected(netif_, nullptr, 0, nullptr);

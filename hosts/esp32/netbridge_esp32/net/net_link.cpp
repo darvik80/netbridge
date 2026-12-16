@@ -52,11 +52,17 @@ void NetLink::init(DataSink sink, void* sink_ctx) noexcept
 
 void NetLink::poll() noexcept
 {
+    // Cap work per call so a flooded SPI RX ring (READY stuck / master probing
+    // hard) cannot starve IDLE and trip the task WDT before vTaskDelay.
+    constexpr size_t kBudget = 2048;
+    size_t spent = 0;
     for (;;) {
         uint8_t buf[256];
         const size_t n = phy_.read(buf, sizeof buf);
         if (n == 0) break;
         decoder_.feed(buf, n);
+        spent += n;
+        if (spent >= kBudget) break;
     }
 
     // A burst of bad frames must not turn into a burst of blocking log writes

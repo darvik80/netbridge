@@ -30,7 +30,7 @@ PA numbers in the table below.
 | PA13 | SPI1_MISO | PB14 | STM32 → BW16 |
 | PA14 | SPI1_CLK  | PB13 | BW16 → STM32 |
 | PA15 | SPI1_CS   | PB12 | BW16 → STM32 |
-| PA30 | READY in  | PC0  | STM32 → BW16 |
+| PA26 | READY in  | PC0 / ESP GPIO10 | host → BW16 |
 | GND / 3V3 | | GND / 3V3 | |
 
 SCK is 5 MHz (spi_frequency(5 MHz) on the 50 MHz SPI1 IP clock), mode 0, 8-bit.
@@ -99,8 +99,22 @@ remain unused in this mode.
 
 ## Build (WSL)
 
-Requires the [ameba-rtos-d](https://github.com/ambiot/ambd_sdk) checkout and the
-`asdk-10.3.1` x86_64 Linux toolchain:
+The build needs an AmebaD SDK checkout and the `asdk-10.3.1` x86_64 Linux
+toolchain, neither of which the repository carries: `tools/bootstrap.py` installs
+the pinned arm-none-eabi and openocd archives but only detects the vendor SDKs,
+so both have to be placed where `build.sh` looks for them. The SDK is
+[Ameba-AIoT/ameba-rtos-d](https://github.com/Ameba-AIoT/ameba-rtos-d), the
+successor of the `ambiot/ambd_sdk` checkout the organization moved away from; a
+depth-one clone is enough and lands about 323 MB under
+`~/ameba/sdk`, including `project/realtek_amebaD_va0_example` and the
+`tools/AmebaD/Image_Tool` flasher directory that the build copies aside. The
+toolchain comes from the `10.3.1_v8` release of
+[Ameba-AIoT/ameba-toolchain](https://github.com/Ameba-AIoT/ameba-toolchain), the
+archive named `asdk-10.3.1-linux-newlib-build-4623-x86_64_with_small_reent.tar.bz2`,
+which unpacks into exactly the `asdk-10.3.1/linux/newlib` layout the script
+expects; `arm-none-eabi-gcc --version` there answers `Realtek ASDK-10.3.1 Build
+4623`, and the build fails early and legibly if either path is missing or the
+compiler is not executable.
 
 ```sh
 BW16_TRANSPORT=spi \
@@ -112,17 +126,26 @@ bash bridges/bw16/build.sh
 The script stages the app into the SDK's `src_hp`, regenerates its Makefile
 (C++ with `-std=gnu++14`, `-DBW16_TRANSPORT_SPI=0|1`), wires
 `bw16_app_start()` into the stock `main.c` (idempotently), builds `project_lp`
-then `project_hp`, and copies the image set to `bridges/bw16/out/`:
+then `project_hp`, and copies the image set to `bridges/bw16/out/`: `km0_boot_all.bin`
+is the KM0 boot from `project_lp`, `km4_boot_all.bin` is the KM4 bootloader, and
+`km0_km4_image2.bin` is the combined KM0+KM4 application image that carries the
+bridge itself. `out/Image_Tool/` holds the Realtek flasher. Because the staging
+step edits the checkout in place, an SDK tree is disposable rather than precious:
+rebuilding after a relocation is a fresh clone, and `tools/build.py bw16` offers
+the same build inside a container when `AMEBA_SDK` and `AMEBA_TOOLCHAIN` point at
+paths the Docker daemon can mount.
 
-- `km0_boot_all.bin` — KM0 boot (from `project_lp`)
-- `km4_boot_all.bin` — KM4 bootloader
-- `km0_km4_image2.bin` — combined KM0+KM4 application image
-
-`out/Image_Tool/` holds the Realtek flasher.
-
-Note: the SDK's `basic_types.h` defines `u8`/`u16`/`u32` as macros;
-`bw16_wifi.h` includes the SDK headers first and undefines them, so the shared
-codec's `Reader`/`Writer` member names stay intact.
+Two habits make the result trustworthy. First, `tools/build.py` archives every
+successful image set under `out/<transport>`, so the previous build is always on
+disk to compare against, and `cmp -l out/<transport>/km0_km4_image2.bin
+out/km0_km4_image2.bin` answers whether the sources really reached the image: a
+one-line change in this app moves a handful of bytes, the immediate operand of
+the instruction that passes the pin index (moving `#0x1e` to `#0x1a` when READY
+went from `PA_30` to `PA_26`) plus the compile-time strings the SDK embeds, while
+the two boot images stay byte-identical as long as nothing touches them. Second,
+the SDK's `basic_types.h` defines `u8`/`u16`/`u32` as macros, so `bw16_wifi.h`
+includes the SDK headers first and undefines them, keeping the shared codec's
+`Reader`/`Writer` member names intact.
 
 ## Flash
 
@@ -135,7 +158,21 @@ python tools/flash_bw16.py COM9 --images bridges/bw16/out
 
 It puts the board into ROM mode over RTS, uploads a RAM flashloader, writes and
 verifies the three image sets above, then resets into the firmware and prints
-the first seconds of the boot log.
+the first seconds of the boot log. The protocol runs at 1 500 000 bit/s against
+the ROM but drops to 115200 once the flashloader owns the UART, so the measured
+cost is about 6 KB/s: 720 packets for the 737 280-byte application image after
+183 sectors of erase, roughly 140 s end to end, with each image confirmed by a
+flash-side checksum that has to equal the expected value before the next one
+starts. A healthy reset prints the flash ID and calibration lines, then
+`[bw16] netlink bridge on SPI1, 5000000 Hz`, the two `interface N is
+initialized` lines and `WIFI initialized`; after that the port goes quiet on
+purpose, because the bridge logs on events and its first event is the handshake
+arriving from the host, so silence means it is waiting, not dead.
+
+The port itself is the main trap: it is a Windows-owned, single-handle device,
+which means the flasher cannot be run from inside WSL, and any log reader still
+holding it makes the run fail with `PermissionError(13)`. Stop the capture before
+flashing and keep one process on the port at a time.
 
 Manual alternative:
 
