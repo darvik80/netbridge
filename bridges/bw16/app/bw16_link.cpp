@@ -163,6 +163,13 @@ void Bw16Link::timers(uint32_t now) noexcept
                 scan_req_id_ = 0;
             }
         }
+        if (ble_adv_req_id_ != 0) {
+            netlink::Status st{};
+            if (ble_.take_adv_result(st)) {
+                reply(ble_adv_req_id_, st, nullptr, 0);
+                ble_adv_req_id_ = 0;
+            }
+        }
         return;
     }
 
@@ -267,6 +274,7 @@ void Bw16Link::handle_hello(const uint8_t* p, uint16_t len) noexcept
         tx_credit_ = netlink::kRxWindowBytes;
         rx_allowance_ = netlink::kRxWindowBytes;
         scan_req_id_ = 0;
+        ble_adv_req_id_ = 0;
         wifi_reported_ = !wifi_up_;
         printf("[bw16] peer restarted, re-announcing Wi-Fi\n");
     }
@@ -304,6 +312,7 @@ void Bw16Link::reset_link() noexcept
     wifi_reported_ = !wifi_up_;
     last_hello_ms_ = 0;
     scan_req_id_ = 0;
+    ble_adv_req_id_ = 0;
 }
 
 bool Bw16Link::send_frame(netlink::FrameType type, netlink::Chan chan, uint8_t flags,
@@ -675,6 +684,10 @@ void Bw16Link::op_ble(netlink::CtrlOp op, uint16_t req_id, const uint8_t* body,
         break;
     }
     case netlink::CtrlOp::BleAdvStart: {
+        if (ble_adv_req_id_ != 0) {
+            reply(req_id, netlink::Status::Busy, nullptr, 0);
+            break;
+        }
         if (len < 1) {
             reply(req_id, netlink::Status::Invalid, nullptr, 0);
             break;
@@ -686,7 +699,13 @@ void Bw16Link::op_ble(netlink::CtrlOp op, uint16_t req_id, const uint8_t* body,
         }
         const uint8_t* name = body + 1;
         const uint8_t flags = body[1 + name_len];
-        reply(req_id, ble_.adv_start(name, name_len, flags), nullptr, 0);
+        // Stack bring-up blocks for seconds; run on the BLE worker so the
+        // netlink pump keeps answering PING (same pattern as WifiScan).
+        if (!ble_.request_adv_start(name, name_len, flags)) {
+            reply(req_id, netlink::Status::Busy, nullptr, 0);
+            break;
+        }
+        ble_adv_req_id_ = req_id;
         break;
     }
     case netlink::CtrlOp::BleGattAddService: {

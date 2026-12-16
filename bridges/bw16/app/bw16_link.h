@@ -129,6 +129,7 @@ private:
     bool     wifi_reported_ = false;
     uint8_t  wifi_reason_ = 0;
     uint16_t scan_req_id_ = 0;
+    uint16_t ble_adv_req_id_ = 0;
 
     uint16_t tx_credit_ = netlink::kRxWindowBytes;
     uint16_t rx_allowance_ = netlink::kRxWindowBytes;

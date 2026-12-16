@@ -149,7 +149,48 @@ bool Bw16Ble::init() noexcept
     self_ = this;
     lock_ = xSemaphoreCreateMutex();
     evt_q_ = xQueueCreate(kEvtSlots, sizeof(EvtMsg));
-    return lock_ != nullptr && evt_q_ != nullptr;
+    job_q_ = xQueueCreate(2, sizeof(AdvJob));
+    adv_done_q_ = xQueueCreate(2, sizeof(netlink::Status));
+    if (!lock_ || !evt_q_ || !job_q_ || !adv_done_q_) return false;
+    if (xTaskCreate(&Bw16Ble::worker_entry, "bw16.ble.w", 2048, this,
+                    tskIDLE_PRIORITY + 2, &worker_task_) != pdPASS) {
+        return false;
+    }
+    return true;
+}
+
+void Bw16Ble::worker_entry(void* arg) noexcept
+{
+    static_cast<Bw16Ble*>(arg)->worker_run();
+}
+
+void Bw16Ble::worker_run() noexcept
+{
+    AdvJob job{};
+    for (;;) {
+        if (xQueueReceive(job_q_, &job, portMAX_DELAY) != pdTRUE) continue;
+        const netlink::Status st = adv_start_locked(job.name, job.name_len, job.flags);
+        (void)xQueueSend(adv_done_q_, &st, 0);
+        wake();
+    }
+}
+
+bool Bw16Ble::request_adv_start(const uint8_t* name, uint8_t name_len, uint8_t flags) noexcept
+{
+    if (!job_q_) return false;
+    if (name_len > kMaxNameLen) return false;
+    AdvJob job{};
+    job.name_len = name_len;
+    job.flags = flags;
+    if (name && name_len > 0) memcpy(job.name, name, name_len);
+    job.name[name_len] = '\0';
+    return xQueueSend(job_q_, &job, 0) == pdTRUE;
+}
+
+bool Bw16Ble::take_adv_result(netlink::Status& out) noexcept
+{
+    if (!adv_done_q_) return false;
+    return xQueueReceive(adv_done_q_, &out, 0) == pdTRUE;
 }
 
 void Bw16Ble::wake() noexcept
@@ -466,16 +507,21 @@ void Bw16Ble::gap_task_run() noexcept
     }
 }
 
-netlink::Status Bw16Ble::enable() noexcept
+netlink::Status Bw16Ble::start_stack_if_needed() noexcept
 {
-    if (enabled_) return netlink::Status::Ok;
+    if (stack_ready_) return netlink::Status::Ok;
 
-    // Coex: Wi-Fi stack is already up from Bw16Wifi; announce BT to the coex.
-    wifi_btcoex_set_bt_on();
+    // Match Ameba ble_peripheral order: Wi-Fi already up, then BT stack,
+    // GATT tables, gap task, then bt_coex_init — not wifi_btcoex_set_bt_on first.
+    if (!(wifi_is_up(RTW_STA_INTERFACE) || wifi_is_up(RTW_AP_INTERFACE))) {
+        return netlink::Status::BadState;
+    }
 
+    bt_trace_init();
     gap_config_max_le_link_num(1);
     gap_config_max_le_paired_device(1);
     bte_init();
+    le_gap_init(1);
 
     uint8_t device_name[GAP_DEVICE_NAME_LEN] = "embed-ble";
     uint16_t appearance = GAP_GATT_APPEARANCE_UNKNOWN;
@@ -506,7 +552,14 @@ netlink::Status Bw16Ble::enable() noexcept
     gap_set_param(GAP_PARAM_BOND_IO_CAPABILITIES, sizeof io_cap, &io_cap);
     le_register_app_cb(host_gap_cb);
 
-    if (xTaskCreate(&Bw16Ble::gap_task_entry, "bw16.ble", 1024, this, 1, &gap_task_) != pdPASS) {
+    // GATT must be registered before gap_start_bt_stack (Ameba profile model).
+    {
+        const netlink::Status st = register_pending_services();
+        if (st != netlink::Status::Ok) return st;
+        db_frozen_ = true;
+    }
+
+    if (xTaskCreate(&Bw16Ble::gap_task_entry, "bw16.ble", 2048, this, 1, &gap_task_) != pdPASS) {
         return netlink::Status::NoMemory;
     }
 
@@ -515,6 +568,25 @@ netlink::Status Bw16Ble::enable() noexcept
     }
     if (!stack_ready_) return netlink::Status::Timeout;
 
+    bt_coex_init();
+
+    T_GAP_DEV_STATE st{};
+    for (int i = 0; i < 100; ++i) {
+        le_get_gap_param(GAP_PARAM_DEV_STATE, &st);
+        if (st.gap_init_state == GAP_INIT_STATE_STACK_READY) break;
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (st.gap_init_state != GAP_INIT_STATE_STACK_READY) {
+        return netlink::Status::Timeout;
+    }
+    return netlink::Status::Ok;
+}
+
+netlink::Status Bw16Ble::enable() noexcept
+{
+    if (enabled_) return netlink::Status::Ok;
+    // Defer Ameba stack bring-up until the host has pushed the GATT DB and
+    // calls adv_start — matches Realtek's "profiles before gap_start" order.
     enabled_ = true;
     db_frozen_ = false;
     return netlink::Status::Ok;
@@ -530,17 +602,26 @@ netlink::Status Bw16Ble::disable() noexcept
     advertising_ = false;
     db_frozen_ = false;
     (void)gatt_clear();
-    wifi_btcoex_set_bt_off();
     return netlink::Status::Ok;
 }
 
-netlink::Status Bw16Ble::adv_start(const uint8_t* name, uint8_t name_len, uint8_t /*flags*/) noexcept
+netlink::Status Bw16Ble::adv_start(const uint8_t* name, uint8_t name_len, uint8_t flags) noexcept
 {
-    if (!enabled_ || !stack_ready_) return netlink::Status::BadState;
+    // Prefer request_adv_start() from the netlink task so the pump keeps running.
+    return adv_start_locked(name, name_len, flags);
+}
+
+netlink::Status Bw16Ble::adv_start_locked(const uint8_t* name, uint8_t name_len,
+                                          uint8_t /*flags*/) noexcept
+{
+    if (!enabled_) return netlink::Status::BadState;
     if (connected_) return netlink::Status::Busy;
     if (name_len > kMaxNameLen) return netlink::Status::Invalid;
 
-    if (!db_frozen_) {
+    if (!stack_ready_) {
+        const netlink::Status st = start_stack_if_needed();
+        if (st != netlink::Status::Ok) return st;
+    } else if (!db_frozen_) {
         const netlink::Status st = register_pending_services();
         if (st != netlink::Status::Ok) return st;
         db_frozen_ = true;
@@ -623,8 +704,18 @@ netlink::Status Bw16Ble::register_pending_services() noexcept
 {
     return netlink::Status::Unsupported;
 }
+netlink::Status Bw16Ble::start_stack_if_needed() noexcept
+{
+    return netlink::Status::Unsupported;
+}
+netlink::Status Bw16Ble::adv_start_locked(const uint8_t*, uint8_t, uint8_t) noexcept
+{
+    return netlink::Status::Unsupported;
+}
 void Bw16Ble::build_service_table(uint8_t) noexcept {}
 void Bw16Ble::gap_task_entry(void*) noexcept {}
+void Bw16Ble::worker_entry(void*) noexcept {}
 void Bw16Ble::gap_task_run() noexcept {}
+void Bw16Ble::worker_run() noexcept {}
 
 #endif // CONFIG_BT

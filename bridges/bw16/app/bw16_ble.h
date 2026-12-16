@@ -64,6 +64,12 @@ public:
 
     bool take_evt(EvtMsg& out) noexcept;
 
+    /// Queue stack bring-up + advertise (runs off the netlink pump task).
+    /// Returns false if a bring-up is already in flight or args invalid.
+    bool request_adv_start(const uint8_t* name, uint8_t name_len, uint8_t flags) noexcept;
+    /// Non-blocking: true once when bring-up finished; status via @p out.
+    bool take_adv_result(netlink::Status& out) noexcept;
+
     void set_wake(void (*fn)(void*), void* ctx) noexcept
     {
         wake_fn_ = fn;
@@ -112,19 +118,33 @@ private:
     static constexpr uint32_t kAttrApplSize = 28;
 
     static void gap_task_entry(void* arg) noexcept;
+    static void worker_entry(void* arg) noexcept;
     void gap_task_run() noexcept;
+    void worker_run() noexcept;
     void wake() noexcept;
     bool push_evt(const EvtMsg& msg) noexcept;
     CharSlot* find_char(uint16_t handle) noexcept;
     CharSlot* find_char_by_attrib(uint8_t service_id, uint16_t attrib) noexcept;
     netlink::Status register_pending_services() noexcept;
+    netlink::Status start_stack_if_needed() noexcept;
+    netlink::Status adv_start_locked(const uint8_t* name, uint8_t name_len,
+                                     uint8_t flags) noexcept;
     void build_service_table(uint8_t svc_idx) noexcept;
 
     static Bw16Ble* self_;
 
+    struct AdvJob {
+        uint8_t name_len;
+        uint8_t flags;
+        uint8_t name[kMaxNameLen + 1];
+    };
+
     QueueHandle_t evt_q_ = nullptr;
+    QueueHandle_t job_q_ = nullptr;
+    QueueHandle_t adv_done_q_ = nullptr;
     SemaphoreHandle_t lock_ = nullptr;
     TaskHandle_t gap_task_ = nullptr;
+    TaskHandle_t worker_task_ = nullptr;
 
     void (*wake_fn_)(void*) = nullptr;
     void* wake_ctx_ = nullptr;

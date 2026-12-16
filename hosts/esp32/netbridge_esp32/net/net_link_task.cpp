@@ -344,12 +344,16 @@ netlink::Status NetLinkTask::submit(Command& cmd) noexcept
         return netlink::Status::Busy;
     }
 
+    // BleAdvStart brings up the Ameba BT stack (~10s); allow headroom.
+    const uint32_t timeout_ms =
+        (cmd.type == CmdType::BleAdvStart) ? 30000u : 15000u;
+
     netlink::Status st = netlink::Status::Timeout;
     const uint32_t begin = ticks();
     for (;;) {
         const uint32_t elapsed = ticks() - begin;
-        if (elapsed >= 15000u) break;
-        const TickType_t wait = pdMS_TO_TICKS(15000u - elapsed);
+        if (elapsed >= timeout_ms) break;
+        const TickType_t wait = pdMS_TO_TICKS(timeout_ms - elapsed);
         if (xSemaphoreTake(cmd_done_, wait ? wait : 1) != pdTRUE) break;
         if (done_seq_ == id) {
             st = last_status_;
