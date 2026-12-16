@@ -43,6 +43,10 @@ void Bridge::init(Link* link, WifiSta* wifi) noexcept
     ready_q_ = xQueueCreateStatic(kPoolFrames, sizeof(uint8_t), ready_q_store_, &ready_q_buf_);
     for (uint8_t i = 0; i < kPoolFrames; ++i) xQueueSend(free_q_, &i, 0);
 
+    if (!ble_.init()) {
+        ESP_LOGE(kTag, "BLE init failed");
+    }
+
     hook_sta_rx();
     const uint32_t now = now_ms();
     last_rx_ms_ = now;
@@ -55,6 +59,7 @@ void Bridge::init(Link* link, WifiSta* wifi) noexcept
     for (;;) {
         pump_uart();
         drain_wifi_rx();
+        drain_ble_evt();
 
         const uint32_t now = now_ms();
         poll_wifi(now);
@@ -140,6 +145,13 @@ void Bridge::timers(uint32_t now) noexcept
             last_window_ms_ = now;
             rx_allowance_ = netlink::kRxWindowBytes;
             send_window(rx_allowance_);
+        }
+        if (ble_adv_req_id_ != 0) {
+            netlink::Status st{};
+            if (ble_.take_adv_result(st)) {
+                reply(ble_adv_req_id_, st, nullptr, 0);
+                ble_adv_req_id_ = 0;
+            }
         }
         return;
     }
@@ -318,6 +330,19 @@ void Bridge::handle_req(const netlink::FrameView& f) noexcept
     case netlink::CtrlOp::IfInfo:
         op_if_info(f.req_id);
         break;
+    case netlink::CtrlOp::BleEnable:
+    case netlink::CtrlOp::BleDisable:
+    case netlink::CtrlOp::BleAdvStart:
+    case netlink::CtrlOp::BleAdvStop:
+    case netlink::CtrlOp::BleGattClear:
+    case netlink::CtrlOp::BleGattAddService:
+    case netlink::CtrlOp::BleGattAddChar:
+    case netlink::CtrlOp::BleGattSetValue:
+    case netlink::CtrlOp::BleNotify:
+    case netlink::CtrlOp::BleDisconnect:
+    case netlink::CtrlOp::BleStatus:
+        op_ble(op, f.req_id, body, blen);
+        break;
     default:
         reply(f.req_id, netlink::Status::Unsupported, nullptr, 0);
         break;
@@ -387,6 +412,7 @@ void Bridge::reset_link(bool switch_to_default_baud) noexcept
     decoder_.reset();
     wifi_reported_ = !wifi_up_;
     last_hello_ms_ = 0;
+    ble_adv_req_id_ = 0;
     if (ota_active_) ota_fail();
     if (switch_to_default_baud && Link::kRateSwitchable &&
         link_->baud() != netlink::kDefaultBaud) {
@@ -685,6 +711,170 @@ void Bridge::ota_fail() noexcept
     ota_active_ = false;
     mbedtls_sha256_free(&ota_sha_);
     ESP_LOGW(kTag, "OTA aborted after %lu bytes", static_cast<unsigned long>(ota_written_));
+}
+
+bool Bridge::parse_uuid(const uint8_t* body, uint16_t len, uint16_t& consumed,
+                        const uint8_t*& uuid, uint8_t& uuid_len) noexcept
+{
+    consumed = 0;
+    uuid = nullptr;
+    uuid_len = 0;
+    if (!body || len < 1) return false;
+    uuid_len = body[0];
+    if (uuid_len != netlink::kBleUuid16 && uuid_len != netlink::kBleUuid128) return false;
+    if (len < static_cast<uint16_t>(1 + uuid_len)) return false;
+    uuid = body + 1;
+    consumed = static_cast<uint16_t>(1 + uuid_len);
+    return true;
+}
+
+void Bridge::drain_ble_evt() noexcept
+{
+    BridgeBle::EvtMsg msg{};
+    while (ble_.take_evt(msg)) {
+        uint8_t buf[8 + BridgeBle::kMaxValue]{};
+        uint16_t n = 0;
+        switch (msg.type) {
+        case BridgeBle::HostEvt::Connected:
+            buf[n++] = static_cast<uint8_t>(netlink::Evt::BleConnected);
+            std::memcpy(buf + n, msg.addr, 6);
+            n = static_cast<uint16_t>(n + 6);
+            buf[n++] = msg.addr_type;
+            break;
+        case BridgeBle::HostEvt::Disconnected:
+            buf[n++] = static_cast<uint8_t>(netlink::Evt::BleDisconnected);
+            buf[n++] = msg.data_len > 0 ? msg.data[0] : 0;
+            break;
+        case BridgeBle::HostEvt::Write:
+            buf[n++] = static_cast<uint8_t>(netlink::Evt::BleWrite);
+            netlink::put_u16(buf + n, msg.handle);
+            n = static_cast<uint16_t>(n + 2);
+            if (msg.data_len > 0) {
+                std::memcpy(buf + n, msg.data, msg.data_len);
+                n = static_cast<uint16_t>(n + msg.data_len);
+            }
+            break;
+        case BridgeBle::HostEvt::Cccd:
+            buf[n++] = static_cast<uint8_t>(netlink::Evt::BleCccd);
+            netlink::put_u16(buf + n, msg.handle);
+            n = static_cast<uint16_t>(n + 2);
+            netlink::put_u16(buf + n, msg.cccd);
+            n = static_cast<uint16_t>(n + 2);
+            break;
+        }
+        if (n > 0 && ready_) {
+            send_frame(netlink::FrameType::Evt, netlink::Chan::Control, 0, 0, buf, n);
+        }
+    }
+}
+
+void Bridge::op_ble(netlink::CtrlOp op, uint16_t req_id, const uint8_t* body,
+                    uint16_t len) noexcept
+{
+    switch (op) {
+    case netlink::CtrlOp::BleEnable:
+        reply(req_id, ble_.enable(), nullptr, 0);
+        break;
+    case netlink::CtrlOp::BleDisable:
+        reply(req_id, ble_.disable(), nullptr, 0);
+        break;
+    case netlink::CtrlOp::BleAdvStop:
+        reply(req_id, ble_.adv_stop(), nullptr, 0);
+        break;
+    case netlink::CtrlOp::BleGattClear:
+        reply(req_id, ble_.gatt_clear(), nullptr, 0);
+        break;
+    case netlink::CtrlOp::BleDisconnect:
+        reply(req_id, ble_.disconnect(), nullptr, 0);
+        break;
+    case netlink::CtrlOp::BleStatus: {
+        netlink::BleStatusReply st{};
+        ble_.status(st);
+        reply(req_id, netlink::Status::Ok, reinterpret_cast<const uint8_t*>(&st), sizeof st);
+        break;
+    }
+    case netlink::CtrlOp::BleAdvStart: {
+        if (ble_adv_req_id_ != 0) {
+            reply(req_id, netlink::Status::Busy, nullptr, 0);
+            break;
+        }
+        if (len < 1) {
+            reply(req_id, netlink::Status::Invalid, nullptr, 0);
+            break;
+        }
+        const uint8_t name_len = body[0];
+        if (len < static_cast<uint16_t>(1 + name_len + 1)) {
+            reply(req_id, netlink::Status::Invalid, nullptr, 0);
+            break;
+        }
+        const uint8_t* name = body + 1;
+        const uint8_t flags = body[1 + name_len];
+        if (!ble_.request_adv_start(name, name_len, flags)) {
+            reply(req_id, netlink::Status::Busy, nullptr, 0);
+            break;
+        }
+        ble_adv_req_id_ = req_id;
+        break;
+    }
+    case netlink::CtrlOp::BleGattAddService: {
+        const uint8_t* uuid = nullptr;
+        uint8_t uuid_len = 0;
+        uint16_t consumed = 0;
+        if (!parse_uuid(body, len, consumed, uuid, uuid_len)) {
+            reply(req_id, netlink::Status::Invalid, nullptr, 0);
+            break;
+        }
+        reply(req_id, ble_.gatt_add_service(uuid, uuid_len), nullptr, 0);
+        break;
+    }
+    case netlink::CtrlOp::BleGattAddChar: {
+        const uint8_t* uuid = nullptr;
+        uint8_t uuid_len = 0;
+        uint16_t consumed = 0;
+        if (!parse_uuid(body, len, consumed, uuid, uuid_len) ||
+            len < static_cast<uint16_t>(consumed + 1 + 2)) {
+            reply(req_id, netlink::Status::Invalid, nullptr, 0);
+            break;
+        }
+        const uint8_t props = body[consumed];
+        const uint16_t max_len = netlink::get_u16(body + consumed + 1);
+        uint16_t handle = 0;
+        const netlink::Status st =
+            ble_.gatt_add_char(uuid, uuid_len, props, max_len, handle);
+        if (st != netlink::Status::Ok) {
+            reply(req_id, st, nullptr, 0);
+            break;
+        }
+        uint8_t out[2];
+        netlink::put_u16(out, handle);
+        reply(req_id, netlink::Status::Ok, out, sizeof out);
+        break;
+    }
+    case netlink::CtrlOp::BleGattSetValue: {
+        if (len < 2) {
+            reply(req_id, netlink::Status::Invalid, nullptr, 0);
+            break;
+        }
+        const uint16_t handle = netlink::get_u16(body);
+        reply(req_id,
+              ble_.gatt_set_value(handle, body + 2, static_cast<uint16_t>(len - 2)),
+              nullptr, 0);
+        break;
+    }
+    case netlink::CtrlOp::BleNotify: {
+        if (len < 2) {
+            reply(req_id, netlink::Status::Invalid, nullptr, 0);
+            break;
+        }
+        const uint16_t handle = netlink::get_u16(body);
+        reply(req_id, ble_.notify(handle, body + 2, static_cast<uint16_t>(len - 2)), nullptr,
+              0);
+        break;
+    }
+    default:
+        reply(req_id, netlink::Status::Unsupported, nullptr, 0);
+        break;
+    }
 }
 
 void Bridge::s_on_frame(const netlink::FrameView& f, void* ctx) noexcept

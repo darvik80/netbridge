@@ -31,3 +31,9 @@ if(NETLINK_TRANSPORT STREQUAL "spi")
 else()
     target_compile_definitions(${COMPONENT_LIB} PUBLIC NETLINK_TRANSPORT_SPI=0)
 endif()
+
+# Board-specific SPI clock (Kconfig). Falls back to net_link_config.h default.
+if(CONFIG_NETBRIDGE_SPI_CLOCK_HZ)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC
+        NETLINK_SPI_CLOCK_HZ=${CONFIG_NETBRIDGE_SPI_CLOCK_HZ})
+endif()

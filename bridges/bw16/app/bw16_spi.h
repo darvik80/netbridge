@@ -6,35 +6,43 @@
 
 #include "FreeRTOS.h"
 #include "gpio_api.h"
+#include "net_link_config.h"
 #include "semphr.h"
 #include "spi_api.h"
 #include "spi_ex_api.h"
 
 /**
- * @brief SPI1 master byte pipe towards the STM32 netlink slave.
+ * @brief SPI1 master byte pipe towards the ESP/STM32 netlink slave.
  *
  * The master owns the clock and runs one full-duplex 1 KiB chunk per
  * transfer, with the SSI hardware driving CS0 for the duration of the chunk.
  * The chunk moves through the FIFO-interrupt stream path: the GDMA variant of
  * this HAL completes its RX half before any byte is clocked and then wedges.
- * A chunk is clocked when the outgoing stream has bytes, when the STM32 READY
+ * A chunk is clocked when the outgoing stream has bytes, when the slave READY
  * input is high, or as a keepalive probe when the bus has been idle. Unused
  * transmit bytes are 0x00 delimiters that the peer's COBS decoder ignores.
  *
+ * SCK comes from netlink::kSpiClockHz (override NETLINK_SPI_CLOCK_HZ /
+ * BW16_SPI_CLOCK_HZ at build). Must match the host CONFIG_NETBRIDGE_SPI_CLOCK_HZ.
+ *
  * GPIO wiring on the BW16-Kit: PA12 MOSI, PA13 MISO, PA14 SCK, PA15 CS,
- * PA26 READY input (ESP32-S3 host GPIO11; was PA30 / PA25 / GPIO10).
+ * PA26 READY input (ESP32-S3 host GPIO10).
  */
 class Bw16Spi {
 public:
-    static constexpr uint32_t kSckHz   = 5000000u;
+    static constexpr uint32_t kSckHz   = netlink::kSpiClockHz;
     static constexpr size_t   kChunk   = 1024u;
     static constexpr size_t   kRing    = 8192u;
     static constexpr uint32_t kProbeMs = 500u;
 
     /** @brief Transport name and rate for the boot log. */
-    static constexpr const char* kName     = "SPI1";
-    static constexpr const char* kRateText = "5000000 Hz";
-
+    static constexpr const char* kName = "SPI1";
+    // Stringify the compile-time Hz for Phy::kRateText (same surface as UART).
+#define BW16_SPI_HZ_STR_(x) #x
+#define BW16_SPI_HZ_STR(x) BW16_SPI_HZ_STR_(x)
+    static constexpr const char* kRateText = BW16_SPI_HZ_STR(NETLINK_SPI_CLOCK_HZ) " Hz";
+#undef BW16_SPI_HZ_STR
+#undef BW16_SPI_HZ_STR_
     /** @brief Install SPI1, the READY input and the completion semaphore. */
     bool init() noexcept;
 

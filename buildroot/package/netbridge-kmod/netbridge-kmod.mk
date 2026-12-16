@@ -40,10 +40,13 @@ endef
 # =y, because SPI_SLAVE=m leaves spi_target_abort() out of the symbol table it is linked
 # against — and a target-capable controller, which belongs in its own fragment rather than
 # here: no master-only SoC gains anything from the target API, and the size-tuned images
-# feel the difference.
-NETBRIDGE_KMOD_LINUX_CONFIG_FIXUPS = \
-	$(call KCONFIG_ENABLE_OPT,CONFIG_SERIAL_DEV_BUS) \
+# feel the difference. One call per line inside the block: every KCONFIG_ENABLE_OPT
+# opens with $(Q), so joining them with backslashes would put that @ in the middle of
+# one shell command instead of at the head of a recipe line.
+define NETBRIDGE_KMOD_LINUX_CONFIG_FIXUPS
+	$(call KCONFIG_ENABLE_OPT,CONFIG_SERIAL_DEV_BUS)
 	$(call KCONFIG_ENABLE_OPT,CONFIG_SERIAL_DEV_CTRL_TTYPORT)
+endef
 
 $(eval $(kernel-module))
 $(eval $(generic-package))

@@ -17,15 +17,24 @@ endif()
 
 idf_component_register(
     SRCS "bridge.cpp"
+         "bridge_ble.cpp"
          "${NETLINK_LINK_SRC}"
          "wifi_sta.cpp"
          "log_forward.cpp"
          "../../../proto/netlink/net_link_codec.cpp"
     INCLUDE_DIRS "." "../../../proto"
     REQUIRES esp_wifi nvs_flash esp_event esp_netif driver esp_driver_spi
-             esp_timer mbedtls app_update
+             esp_timer mbedtls app_update bt
 )
 
 if(NETLINK_TRANSPORT STREQUAL "spi")
     target_compile_definitions(${COMPONENT_LIB} PUBLIC NETLINK_TRANSPORT_SPI=1)
+endif()
+
+# Master-side SPI clock; must match host CONFIG_NETBRIDGE_SPI_CLOCK_HZ.
+set(NETLINK_SPI_CLOCK_HZ "5000000" CACHE STRING
+    "SPI SCK Hz for the netlink master (bridge)")
+if(NETLINK_TRANSPORT STREQUAL "spi")
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC
+        NETLINK_SPI_CLOCK_HZ=${NETLINK_SPI_CLOCK_HZ})
 endif()

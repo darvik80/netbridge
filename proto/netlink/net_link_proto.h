@@ -89,7 +89,7 @@ enum Feature : uint16_t {
     kFeatureStats  = 1u << 2,  ///< Peer answers Stats requests.
     kFeatureOta    = 1u << 3,  ///< Peer accepts OTA chunks.
     kFeatureSpi    = 1u << 4,  ///< Peer runs the SPI physical link, not the UART.
-    kFeatureBle    = 1u << 5,  ///< Peer implements host-driven BLE GATT (BW16).
+    kFeatureBle    = 1u << 5,  ///< Peer implements host-driven BLE GATT (BW16 / ESP32-C3).
 };
 
 /** @brief Control operation codes carried in Req/Resp on Chan::Control. */

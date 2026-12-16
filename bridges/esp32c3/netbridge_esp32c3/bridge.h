@@ -9,6 +9,7 @@
 #include "freertos/queue.h"
 #include "link.h"
 #include "mbedtls/sha256.h"
+#include "bridge_ble.h"
 #include "netlink/net_link_codec.h"
 #include "netlink/net_link_config.h"
 #include "netlink/net_link_proto.h"
@@ -49,7 +50,8 @@ private:
     static constexpr uint16_t kFeatures =
         (Link::kRateSwitchable ? static_cast<uint16_t>(netlink::kFeatureBaud) : 0u)
         | (NETLINK_TRANSPORT_SPI ? static_cast<uint16_t>(netlink::kFeatureSpi) : 0u)
-        | netlink::kFeatureLog | netlink::kFeatureStats | netlink::kFeatureOta;
+        | netlink::kFeatureLog | netlink::kFeatureStats | netlink::kFeatureOta
+        | netlink::kFeatureBle;
 
     static constexpr int kPoolFrames = 8;
     static constexpr uint16_t kMaxBridgeFrame = 1520;
@@ -102,9 +104,16 @@ private:
     void ota_write(const uint8_t* data, uint16_t len) noexcept;
     void ota_fail() noexcept;
 
+    void drain_ble_evt() noexcept;
+    void op_ble(netlink::CtrlOp op, uint16_t req_id, const uint8_t* body, uint16_t len) noexcept;
+    static bool parse_uuid(const uint8_t* body, uint16_t len, uint16_t& consumed,
+                           const uint8_t*& uuid, uint8_t& uuid_len) noexcept;
+
     Link*           link_ = nullptr;
     WifiSta*        wifi_ = nullptr;
+    BridgeBle       ble_{};
     netlink::Decoder decoder_;
+    uint16_t        ble_adv_req_id_ = 0;
 
     bool     ready_ = false;
     uint32_t last_rx_ms_ = 0;

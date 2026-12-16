@@ -97,6 +97,17 @@ three `ota_*` calls all block the calling thread until the bridge answers, so ru
 from a control task. A BW16 peer advertises neither `Ota` nor `Baud`; it stays at 115200
 bit/s and is flashed over its ROM bootloader instead.
 
+### BLE (host-driven GATT)
+
+When the peer advertises `kFeatureBle` (BW16 or ESP32-C3 bridge), the same
+`CtrlOp::Ble*` surface as the ESP host is available: `ble_enable`,
+`ble_gatt_add_service` / `ble_gatt_add_char`, `ble_adv_start`, `ble_notify`,
+`ble_status`, …. Call `peer_has_ble()` after HELLO; register `set_ble_cb()` for
+`BleConnected` / `BleDisconnected` / `BleWrite` / `BleCccd`. SoftAP-style
+provisioning can use BLE when the radio lives on the bridge. Control calls still
+block the calling thread — keep them off the lwIP / netlink pump path, or
+poll/`pump_once` while waiting as `request()` already does.
+
 With the UART transport, once the link is ready and the peer advertises `Baud`,
 `upgrade_baud()` walks 4.666, 4.2, 2.625 and 1.5 Mbaud from the top and keeps the first
 tier that survives a two-sided switch and a 64-frame integrity probe; a refused tier is
@@ -119,7 +130,7 @@ The same as a pinned dependency:
 include(FetchContent)
 FetchContent_Declare(netbridge
   GIT_REPOSITORY https://github.com/darvik80/netbridge.git
-  GIT_TAG        v0.2.0)
+  GIT_TAG        v0.3.0)
 FetchContent_MakeAvailable(netbridge)
 target_link_libraries(appcore PRIVATE netbridge::stm32)
 ```

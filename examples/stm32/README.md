@@ -32,14 +32,32 @@ target_link_libraries(firmware PRIVATE netbridge::stm32)
 2. `net::NetLink::init()` with the frame sink and the lwIP timer pump;
 3. `net::NetLink::set_wifi_cb()` to start/stop DHCP with the bridge's
    association;
-4. the network loop calling `poll()`, `tick(ticks_ms())` and
-   `sys_check_timeouts()`.
+4. `net::NetLink::set_ble_cb()` for host-driven BLE events (optional; used
+   when the peer advertises `kFeatureBle`);
+5. the network loop calling `poll()`, `tick(ticks_ms())`, then (once ready)
+   `ble_enable` / GATT build / `ble_adv_start`, and deferred `wifi_config`
+   from a BLE Apply write.
 
 The first HELLO goes out on the first `tick()`. Once the bridge answers, the
 link is `ready()` and bridged 802.3 frames flow in both directions; DHCP then
 hands the interface an address from the AP the bridge is associated with.
 
-## AT commands and OTA
+## BLE (host-driven GATT)
+
+When HELLO_ACK includes `kFeatureBle`, the example:
+
+1. calls `ble_enable()` + `ble_gatt_clear()`;
+2. builds the same sample table as embed `BleBridgeService`:
+   - `0xFFE0` — Wi-Fi provision (SSID `FFE1` R/W, pass `FFE2` W, apply `FFE3` W);
+   - `0xFFF0` — echo console (RX `FFF1` W/WNR, TX `FFF2` notify);
+3. starts advertising (`stm32-ble` or `stm-XXXX` from STA MAC);
+4. on Apply write, defers `wifi_config(ssid, pass, true)` to the network loop
+   (do not nest Ctrl requests inside the BLE event callback).
+
+Register `set_ble_cb()` before the loop; call `peer_has_ble()` only after
+`ready()`.
+
+## Ctrl commands and OTA
 
 `wifi_config()` / `wifi_connect()` / `wifi_disconnect()` provision the bridge's
 Wi-Fi, `stats()` fetches its link counters, and `ota_begin()` / `ota_write()` /

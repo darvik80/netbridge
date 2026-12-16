@@ -33,7 +33,8 @@ PA numbers in the table below.
 | PA26 | READY in  | PC0 / ESP GPIO10 | host → BW16 |
 | GND / 3V3 | | GND / 3V3 | |
 
-SCK is 5 MHz (spi_frequency(5 MHz) on the 50 MHz SPI1 IP clock), mode 0, 8-bit.
+SCK defaults to 5 MHz (`NETLINK_SPI_CLOCK_HZ` / `BW16_SPI_CLOCK_HZ`; must match
+host `CONFIG_NETBRIDGE_SPI_CLOCK_HZ`). Mode 0, 8-bit on SPI1.
 Hardware CS0 opens one frame per 1 KiB full-duplex chunk, matching the STM32
 slave's fixed 1 KiB stage. The chunk is moved by the FIFO-interrupt stream path,
 not GDMA: this HAL's GDMA variant completes its RX half before any byte is

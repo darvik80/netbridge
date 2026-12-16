@@ -46,7 +46,7 @@
       "version": "asdk-10.3.1",
       "env": ["AMEBA_SDK", "AMEBA_TOOLCHAIN"],
       "detect": ["~/ameba/sdk", "~/ameba/tc/asdk-10.3.1/linux/newlib"],
-      "hint": "BW16 is built inside WSL/Linux: check out ambd_sdk and unpack the asdk-10.3.1 Linux toolchain (defaults ~/ameba/sdk and ~/ameba/tc/asdk-10.3.1/linux/newlib)."
+      "hint": "BW16 is built inside WSL/Linux: clone github.com/Ameba-AIoT/ameba-rtos-d into ~/ameba/sdk and unpack the asdk-10.3.1-linux-newlib-build-4623-x86_64_with_small_reent.tar.bz2 asset of the 10.3.1_v8 release of github.com/Ameba-AIoT/ameba-toolchain into ~/ameba/tc."
     }
   }
 }

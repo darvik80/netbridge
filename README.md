@@ -85,7 +85,7 @@ A firmware project pulls the component in with FetchContent:
 include(FetchContent)
 FetchContent_Declare(netbridge
   GIT_REPOSITORY https://github.com/darvik80/netbridge.git
-  GIT_TAG        v0.2.0)
+  GIT_TAG        v0.3.0)
 FetchContent_MakeAvailable(netbridge)
 target_link_libraries(appcore PRIVATE netbridge::stm32)
 ```

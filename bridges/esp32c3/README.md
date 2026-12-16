@@ -71,6 +71,20 @@ spidev (`hosts/linux/README.md`).
 
 ![Linux SPI link](../../docs/linux-spi-link.svg)
 
+## BLE (host-driven GATT)
+
+The bridge advertises `kFeatureBle` (same wire contract as BW16). The ESP host
+builds a GATT database over netlink (`BleEnable`, `BleGattAddService` /
+`BleGattAddChar`, `BleAdvStart`, `BleNotify`, …). Characteristic values are
+cached on the C3 (`BridgeBle` / NimBLE); writes and CCCD updates arrive as
+`Evt::BleWrite` / `Evt::BleCccd`.
+
+`sdkconfig.defaults` enables `CONFIG_BT_ENABLED` + `CONFIG_BT_NIMBLE_ENABLED`
+(Bluedroid off). Wi-Fi STA and BLE peripheral share the radio via ESP
+coexistence. SoftAP-style provisioning on the host can use BLE instead of SoftAP
+when the radio lives on this bridge. Adv bring-up runs on a worker so the
+netlink pump keeps answering PING.
+
 ## Wi-Fi and bridging
 
 `app_main` brings up NVS, the link, the station and the bridge, then hands the loop to a task

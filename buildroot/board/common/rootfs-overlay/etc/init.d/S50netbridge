@@ -38,13 +38,12 @@ module_loaded()
 module_path()
 {
 	dir=/lib/modules/$(uname -r)
-	for ko in "$dir/netbridge.ko" "$dir/netbridge.ko.gz" "$dir/netbridge.ko.xz" \
-		  "$dir/netbridge.ko.zst"
-	do
-		[ -e "$ko" ] && { echo "$ko"; return; }
-	done
+	[ -d "$dir" ] || return 1
 
-	return 1
+	# modules_install drops an external package's module under updates/, and the
+	# image may compress it, so this searches by prefix instead of naming one file.
+	ko=$(find "$dir" -name 'netbridge.ko*' 2>/dev/null | head -n 1)
+	[ -n "$ko" ] && echo "$ko"
 }
 
 start_module()

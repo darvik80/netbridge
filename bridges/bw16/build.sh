@@ -2,10 +2,12 @@
 # Builds the BW16 netlink peer into the AmebaD SDK image set.
 #
 # Environment:
-#   BW16_TRANSPORT   spi (SPI1 master, default) or uart (UART3, PB_1/PB_2)
-#   AMEBA_SDK        path to the ameba-rtos-d checkout (default: ~/ameba/sdk)
-#   AMEBA_TOOLCHAIN  path to the asdk-10.3.1 x86_64 Linux toolchain
-#                    (default: ~/ameba/tc/asdk-10.3.1/linux/newlib)
+#   BW16_TRANSPORT      spi (SPI1 master, default) or uart (UART3, PB_1/PB_2)
+#   BW16_SPI_CLOCK_HZ   SPI SCK Hz when TRANSPORT=spi (default 5000000; must
+#                       match host CONFIG_NETBRIDGE_SPI_CLOCK_HZ)
+#   AMEBA_SDK           path to the ameba-rtos-d checkout (default: ~/ameba/sdk)
+#   AMEBA_TOOLCHAIN     path to the asdk-10.3.1 x86_64 Linux toolchain
+#                       (default: ~/ameba/tc/asdk-10.3.1/linux/newlib)
 #
 # Run inside WSL/Linux: bash bridges/bw16/build.sh
 set -euo pipefail
@@ -15,7 +17,7 @@ REPO=$(cd "$HERE/../.." && pwd)
 SDK=${AMEBA_SDK:-"$HOME/ameba/sdk"}
 TC=${AMEBA_TOOLCHAIN:-"$HOME/ameba/tc/asdk-10.3.1/linux/newlib"}
 TRANSPORT=${BW16_TRANSPORT:-spi}
-
+SPI_HZ=${BW16_SPI_CLOCK_HZ:-5000000}
 case "$TRANSPORT" in
     spi) LINK_SRC=bw16_spi.cpp; LINK_DEFINE=1 ;;
     uart) LINK_SRC=bw16_uart.cpp; LINK_DEFINE=0 ;;
@@ -38,6 +40,7 @@ mkdir -p "$OUT"
 cp "$REPO"/proto/netlink/net_link_proto.h \
    "$REPO"/proto/netlink/net_link_codec.h \
    "$REPO"/proto/netlink/net_link_codec.cpp \
+   "$REPO"/proto/netlink/net_link_config.h \
    "$HERE"/app/bw16_$TRANSPORT.h "$HERE"/app/bw16_$TRANSPORT.cpp \
    "$HERE"/app/bw16_wifi.h "$HERE"/app/bw16_wifi.cpp \
    "$HERE"/app/bw16_ble.h "$HERE"/app/bw16_ble.cpp \
@@ -97,7 +100,7 @@ include \$(MAKE_INCLUDE_GEN)
 
 DIR = \$(SRCDIR)
 
-MODULE_IFLAGS = -I\$(DIR)./ -DBW16_TRANSPORT_SPI=$LINK_DEFINE -std=gnu++14
+MODULE_IFLAGS = -I\$(DIR)./ -DBW16_TRANSPORT_SPI=$LINK_DEFINE -DNETLINK_SPI_CLOCK_HZ=$SPI_HZ -std=gnu++14
 vpath %.c \$(DIR)
 vpath %.cpp \$(DIR)
 

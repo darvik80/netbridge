@@ -17,11 +17,12 @@ namespace net {
 /**
  * @brief STM32 side of the netlink protocol: handshake, credits, control ops.
  *
- * The peer is an ESP32-C3 that bridges 802.3 frames between its Wi-Fi station
- * and this UART link. The class owns framing, the HELLO/ACK handshake, the byte
- * credit windows in both directions, heartbeat timing and the control request
- * correlation. It knows nothing about lwIP or sockets: received 802.3 frames go
- * to a sink callback, and the owner feeds outgoing frames through send_data().
+ * The peer is an ESP32-C3 or BW16 bridge that carries 802.3 frames between its
+ * Wi-Fi station and this link, and (when FeatureBle) host-driven BLE GATT.
+ * The class owns framing, the HELLO/ACK handshake, the byte credit windows in
+ * both directions, heartbeat timing and the control request correlation. It
+ * knows nothing about lwIP or sockets: received 802.3 frames go to a sink
+ * callback, and the owner feeds outgoing frames through send_data().
  *
  * Only the network thread may call these methods; callbacks also run there.
  */
@@ -40,6 +41,27 @@ public:
         char    ssid[33];
         uint8_t sta_mac[6];
     };
+
+    /** @brief Host-facing BLE event from the bridge (BW16 / ESP32-C3). */
+    enum class BleEvtKind : uint8_t {
+        Connected    = 1,
+        Disconnected = 2,
+        Write        = 3,
+        Cccd         = 4,
+    };
+
+    struct BleEvt {
+        BleEvtKind kind;
+        uint16_t   handle;
+        uint16_t   cccd;
+        uint8_t    addr[6];
+        uint8_t    addr_type;
+        uint16_t   data_len;
+        const uint8_t* data; ///< points into the frame buffer for Write only
+        uint8_t    reason;   ///< Disconnected
+    };
+
+    using BleCb = void (*)(const BleEvt& ev, void* ctx);
 
     NetLink() noexcept = default;
 
@@ -106,6 +128,33 @@ public:
         wifi_cb_ = fn;
         wifi_cb_ctx_ = ctx;
     }
+
+    /** @brief Callback for BLE connection / GATT write / CCCD events. */
+    void set_ble_cb(BleCb fn, void* ctx) noexcept
+    {
+        ble_cb_ = fn;
+        ble_cb_ctx_ = ctx;
+    }
+
+    /** @brief true when the peer advertised kFeatureBle in HELLO_ACK. */
+    bool peer_has_ble() const noexcept
+    {
+        return (peer_features_ & netlink::kFeatureBle) != 0;
+    }
+
+    netlink::Status ble_enable() noexcept;
+    netlink::Status ble_disable() noexcept;
+    netlink::Status ble_adv_start(const char* name, uint8_t flags = 0) noexcept;
+    netlink::Status ble_adv_stop() noexcept;
+    netlink::Status ble_gatt_clear() noexcept;
+    netlink::Status ble_gatt_add_service(const uint8_t* uuid, uint8_t uuid_len) noexcept;
+    netlink::Status ble_gatt_add_char(const uint8_t* uuid, uint8_t uuid_len, uint8_t props,
+                                      uint16_t max_len, uint16_t& handle_out) noexcept;
+    netlink::Status ble_gatt_set_value(uint16_t handle, const uint8_t* data,
+                                       uint16_t len) noexcept;
+    netlink::Status ble_notify(uint16_t handle, const uint8_t* data, uint16_t len) noexcept;
+    netlink::Status ble_disconnect() noexcept;
+    netlink::Status ble_status(netlink::BleStatusReply& out) noexcept;
 
     /** @brief Non-fatal framing counters since boot. */
     uint32_t crc_errors() const noexcept { return crc_errors_; }
@@ -209,6 +258,8 @@ private:
     void*                  pump_ctx_ = nullptr;
     void (*wifi_cb_)(bool, void*) = nullptr;
     void*                  wifi_cb_ctx_ = nullptr;
+    BleCb                  ble_cb_ = nullptr;
+    void*                  ble_cb_ctx_ = nullptr;
 
     bool                   ready_ = false;
     uint32_t               last_rx_ms_ = 0;
