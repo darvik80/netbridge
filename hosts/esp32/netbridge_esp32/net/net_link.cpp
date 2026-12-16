@@ -576,9 +576,10 @@ netlink::Status NetLink::ble_gatt_add_char(const uint8_t* uuid, uint8_t uuid_len
     body[1 + uuid_len] = props;
     netlink::put_u16(body + 2 + uuid_len, max_len);
     resp_cap_ = 2;
+    // uuid_len u8 + uuid + props u8 + max_len u16
     const netlink::Status st =
         request(netlink::CtrlOp::BleGattAddChar, body,
-                static_cast<uint16_t>(3 + uuid_len));
+                static_cast<uint16_t>(4 + uuid_len));
     if (st == netlink::Status::Ok && resp_len_ >= 2) {
         handle_out = netlink::get_u16(resp_buf_);
     }
