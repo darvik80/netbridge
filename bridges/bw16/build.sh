@@ -44,14 +44,19 @@ cp "$REPO"/proto/netlink/net_link_proto.h \
    "$HERE"/app/bw16_link.h "$HERE"/app/bw16_link.cpp \
    "$APP"/
 
-# Enable Ameba BT stack (amebad_bsp) + peripheral profile support for host-driven GATT.
+# Enable Ameba BT stack (amebad_bsp + btgap.a). Make reads asdk/config/.config;
+# C code reads platform_autoconf.h. Enable BT_EN/BT in both. Keep
+# CONFIG_BT_PERIPHERAL only in the header so APIs are available without
+# linking the stock ble_peripheral example (conflicts with bw16_ble).
 CONF="$SDK/project/realtek_amebaD_va0_example/inc/inc_hp/platform_autoconf.h"
-if [ -f "$CONF" ]; then
-    python3 - "$CONF" <<'PY'
+MENUCFG="$SDK/project/realtek_amebaD_va0_example/GCC-RELEASE/project_hp/asdk/config/.config"
+python3 - "$CONF" "$MENUCFG" <<'PY'
 import io, re, sys
-path = sys.argv[1]
-src = io.open(path, encoding="utf-8").read()
-def force(name, on=True):
+
+conf, menucfg = sys.argv[1], sys.argv[2]
+
+src = io.open(conf, encoding="utf-8").read()
+def force_h(name, on=True):
     global src
     pat = rf"#undef\s+{name}\b|#define\s+{name}\b.*"
     repl = f"#define {name} 1" if on else f"#undef  {name}"
@@ -60,13 +65,30 @@ def force(name, on=True):
         src = src2
     elif on and f"#define {name}" not in src:
         src = src.replace("#endif", f"#define {name} 1\n#endif", 1)
-force("CONFIG_BT_EN", True)
-force("CONFIG_BT", True)
-force("CONFIG_BT_PERIPHERAL", True)
-io.open(path, "w", encoding="utf-8").write(src)
+force_h("CONFIG_BT_EN", True)
+force_h("CONFIG_BT", True)
+force_h("CONFIG_BT_PERIPHERAL", True)
+io.open(conf, "w", encoding="utf-8").write(src)
 print("platform_autoconf.h: CONFIG_BT / CONFIG_BT_EN / CONFIG_BT_PERIPHERAL enabled")
+
+mc = io.open(menucfg, encoding="utf-8").read()
+def force_mk(name, on=True):
+    global mc
+    # menuconfig lines: CONFIG_FOO=y  or  # CONFIG_FOO is not set
+    pat = rf"(?m)^(?:#\s*{name}\s+is not set|{name}=.*)$"
+    repl = f"{name}=y" if on else f"# {name} is not set"
+    mc2, n = re.subn(pat, repl, mc, count=1)
+    if n:
+        mc = mc2
+    elif on:
+        mc += f"\n{name}=y\n"
+force_mk("CONFIG_BT_EN", True)
+force_mk("CONFIG_BT", True)
+# Do NOT enable CONFIG_BT_PERIPHERAL in .config — skips example app_task.
+force_mk("CONFIG_BT_PERIPHERAL", False)
+io.open(menucfg, "w", encoding="utf-8").write(mc)
+print(".config: CONFIG_BT_EN=y CONFIG_BT=y (peripheral example off)")
 PY
-fi
 
 cat > "$APP/Makefile" <<EOF
 include \$(MAKE_INCLUDE_GEN)
