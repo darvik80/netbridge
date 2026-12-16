@@ -15,17 +15,17 @@
 
   <g font-family="Segoe UI, Arial, sans-serif">
     <text x="40" y="46" font-size="28" font-weight="700" fill="#0f172a">
-      Physical link over SPI — bridge as master, ESP32 host as slave
+      Physical link over SPI — ESP32 host ↔ Wi-Fi bridge
     </text>
     <text x="40" y="74" font-size="16" fill="#475569">
       The bridge owns the clock and the chip select, mode 0 at a fixed 5 MHz. The host never starts a transfer.
     </text>
 
-    <!-- ================= bridge card (master) ================= -->
+    <!-- ================= host card (slave) ================= -->
     <rect x="60" y="130" width="340" height="370" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
-    <path d="M 60 144 Q 60 130 74 130 L 386 130 Q 400 130 400 144 L 400 186 L 60 186 Z" fill="#0e7490"/>
-    <text x="84" y="160" font-size="21" font-weight="700" fill="#ffffff">ESP32-C3 bridge</text>
-    <text x="84" y="178" font-size="13" fill="#cffafe">SPI2_HOST master · Wi-Fi STA</text>
+    <path d="M 60 144 Q 60 130 74 130 L 386 130 Q 400 130 400 144 L 400 186 L 60 186 Z" fill="#334155"/>
+    <text x="84" y="160" font-size="21" font-weight="700" fill="#ffffff">ESP32 host</text>
+    <text x="84" y="178" font-size="13" fill="#cbd5e1">spi_slave_initialize · lwIP</text>
 
     <g font-size="18" font-weight="600" fill="#0f172a" text-anchor="end">
       <text x="382" y="230">GPIO4 — SCK</text>
@@ -35,18 +35,18 @@
       <text x="382" y="470">GPIO10 — READY</text>
     </g>
     <g font-size="13" fill="#64748b" text-anchor="end">
-      <text x="382" y="250">kSckPin, clock out</text>
-      <text x="382" y="310">kMosiPin, data out</text>
-      <text x="382" y="370">kMisoPin, data in</text>
-      <text x="382" y="430">kCsPin, one frame per chunk</text>
-      <text x="382" y="490">kReadyPin, input with pull-down</text>
+      <text x="382" y="250">NETBRIDGE_SPI_SCK_PIN</text>
+      <text x="382" y="310">NETBRIDGE_SPI_MOSI_PIN</text>
+      <text x="382" y="370">NETBRIDGE_SPI_MISO_PIN</text>
+      <text x="382" y="430">NETBRIDGE_SPI_CS_PIN, input</text>
+      <text x="382" y="490">NETBRIDGE_SPI_READY_PIN, output</text>
     </g>
 
-    <!-- ================= host card (slave) ================= -->
+    <!-- ================= bridge card (master) ================= -->
     <rect x="800" y="130" width="340" height="370" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
-    <path d="M 800 144 Q 800 130 814 130 L 1126 130 Q 1140 130 1140 144 L 1140 186 L 800 186 Z" fill="#334155"/>
-    <text x="824" y="160" font-size="21" font-weight="700" fill="#ffffff">ESP32-C3 host</text>
-    <text x="824" y="178" font-size="13" fill="#cbd5e1">spi_slave_initialize · lwIP</text>
+    <path d="M 800 144 Q 800 130 814 130 L 1126 130 Q 1140 130 1140 144 L 1140 186 L 800 186 Z" fill="#0e7490"/>
+    <text x="824" y="160" font-size="21" font-weight="700" fill="#ffffff">ESP32-C3 bridge</text>
+    <text x="824" y="178" font-size="13" fill="#cffafe">SPI2_HOST master · Wi-Fi STA</text>
 
     <g font-size="18" font-weight="600" fill="#0f172a">
       <text x="818" y="230">GPIO4 — SCK</text>
@@ -56,33 +56,33 @@
       <text x="818" y="470">GPIO10 — READY</text>
     </g>
     <g font-size="13" fill="#64748b">
-      <text x="818" y="250">NETBRIDGE_SPI_SCK_PIN</text>
-      <text x="818" y="310">NETBRIDGE_SPI_MOSI_PIN</text>
-      <text x="818" y="370">NETBRIDGE_SPI_MISO_PIN</text>
-      <text x="818" y="430">NETBRIDGE_SPI_CS_PIN, input</text>
-      <text x="818" y="490">NETBRIDGE_SPI_READY_PIN, output</text>
+      <text x="818" y="250">kSckPin, clock out</text>
+      <text x="818" y="310">kMosiPin, data out</text>
+      <text x="818" y="370">kMisoPin, data in</text>
+      <text x="818" y="430">kCsPin, one frame per chunk</text>
+      <text x="818" y="490">kReadyPin, input with pull-down</text>
     </g>
 
     <!-- ================= wires ================= -->
-    <line x1="400" y1="224" x2="792" y2="224" stroke="#2563eb" stroke-width="3"
+    <line x1="800" y1="224" x2="408" y2="224" stroke="#2563eb" stroke-width="3"
           marker-end="url(#arrowToHost)"/>
-    <text x="596" y="214" font-size="14" fill="#2563eb" text-anchor="middle">SCK · 5 MHz, mode 0</text>
+    <text x="604" y="214" font-size="14" fill="#2563eb" text-anchor="middle">SCK · 5 MHz, mode 0</text>
 
-    <line x1="400" y1="284" x2="792" y2="284" stroke="#2563eb" stroke-width="3"
+    <line x1="800" y1="284" x2="408" y2="284" stroke="#2563eb" stroke-width="3"
           marker-end="url(#arrowToHost)"/>
-    <text x="596" y="274" font-size="14" fill="#2563eb" text-anchor="middle">MOSI · master → slave</text>
+    <text x="604" y="274" font-size="14" fill="#2563eb" text-anchor="middle">MOSI · bridge → host</text>
 
-    <line x1="800" y1="344" x2="408" y2="344" stroke="#16a34a" stroke-width="3"
+    <line x1="400" y1="344" x2="792" y2="344" stroke="#16a34a" stroke-width="3"
           marker-end="url(#arrowToBridge)"/>
-    <text x="604" y="334" font-size="14" fill="#16a34a" text-anchor="middle">MISO · slave → master</text>
+    <text x="596" y="334" font-size="14" fill="#16a34a" text-anchor="middle">MISO · host → bridge</text>
 
-    <line x1="400" y1="404" x2="792" y2="404" stroke="#2563eb" stroke-width="3"
+    <line x1="800" y1="404" x2="408" y2="404" stroke="#2563eb" stroke-width="3"
           marker-end="url(#arrowToHost)"/>
-    <text x="596" y="394" font-size="14" fill="#2563eb" text-anchor="middle">CS · 1024-byte frame</text>
+    <text x="604" y="394" font-size="14" fill="#2563eb" text-anchor="middle">CS · 1024-byte frame</text>
 
-    <line x1="800" y1="464" x2="408" y2="464" stroke="#16a34a" stroke-width="3"
+    <line x1="400" y1="464" x2="792" y2="464" stroke="#16a34a" stroke-width="3"
           marker-end="url(#arrowToBridge)"/>
-    <text x="604" y="454" font-size="14" fill="#16a34a" text-anchor="middle">READY · host has bytes queued</text>
+    <text x="596" y="454" font-size="14" fill="#16a34a" text-anchor="middle">READY · host has bytes queued</text>
 
     <!-- ================= notes ================= -->
     <rect x="60" y="528" width="1080" height="136" rx="8" fill="#f1f5f9" stroke="#e2e8f0"/>

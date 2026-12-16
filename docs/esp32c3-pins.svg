@@ -18,7 +18,7 @@
       ESP32-C3 bridge: the pins it owns and the pins it offers
     </text>
     <text x="40" y="74" font-size="16" fill="#475569">
-      One transport is compiled in with NETLINK_TRANSPORT; the other group stays unconnected. Both halves are 3.3 V.
+      The C3 bridge dual-listens on UART and SPI; the host image picks one PHY. Both halves are 3.3 V.
     </text>
 
     <!-- ================= host card ================= -->
