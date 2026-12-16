@@ -110,12 +110,12 @@ private:
         uint8_t  uuid_len;
         uint8_t  uuid[16];
         uint8_t  attr_count;
-        // Opaque T_ATTRIB_APPL storage (sizeof matches Ameba layout: 28 bytes).
-        uint8_t  attr_blob[kMaxAttrPerService * 28];
+        // Opaque T_ATTRIB_APPL storage — sized for Ameba (28B); verified in .cpp.
+        alignas(4) uint8_t attr_blob[kMaxAttrPerService * 32];
     };
 
     static constexpr uint8_t kEvtSlots = 8;
-    static constexpr uint32_t kAttrApplSize = 28;
+    static constexpr uint32_t kAttrApplSize = 32;
 
     static void gap_task_entry(void* arg) noexcept;
     static void worker_entry(void* arg) noexcept;

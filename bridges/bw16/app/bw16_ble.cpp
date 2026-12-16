@@ -21,6 +21,9 @@
 #include <trace_app.h>
 #include "wifi_conf.h"
 #include "rtk_coex.h"
+
+static_assert(sizeof(T_ATTRIB_APPL) <= Bw16Ble::kAttrApplSize,
+              "T_ATTRIB_APPL grew — bump ServiceSlot::attr_blob");
 #endif
 
 Bw16Ble* Bw16Ble::self_ = nullptr;
@@ -559,7 +562,10 @@ netlink::Status Bw16Ble::start_stack_if_needed() noexcept
         db_frozen_ = true;
     }
 
-    if (xTaskCreate(&Bw16Ble::gap_task_entry, "bw16.ble", 2048, this, 1, &gap_task_) != pdPASS) {
+    // Realtek peripheral app_task uses a large stack; BT init + GATT path
+    // hard-faulted at 1024/2048 words during gap_start_bt_stack.
+    if (xTaskCreate(&Bw16Ble::gap_task_entry, "bw16.ble", 4096, this,
+                    tskIDLE_PRIORITY + 2, &gap_task_) != pdPASS) {
         return netlink::Status::NoMemory;
     }
 
