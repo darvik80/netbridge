@@ -248,6 +248,10 @@ void NetLink::handle_hello(const uint8_t* p, uint16_t len) noexcept
         ESP_LOGW(kTag, "peer runs the other physical link, this build uses %s", transport_name());
     }
 
+    // SPI BW16 initiates HELLO; feature bits live on that frame (no HELLO_ACK
+    // from the peer on this path). Capture them the same way as handle_hello_ack.
+    peer_features_ = hello.features;
+
     netlink::HelloAck ack{};
     ack.version    = netlink::kVersion;
     ack.max_frame  = netlink::kDefaultMaxFrame;
@@ -265,7 +269,8 @@ void NetLink::handle_hello(const uint8_t* p, uint16_t len) noexcept
         last_ping_ms_ = ticks();
         rx_outstanding_ = netlink::kRxWindowBytes;
         send_window(rx_outstanding_);
-        ESP_LOGI(kTag, "bridge ready (peer-initiated hello)");
+        ESP_LOGI(kTag, "bridge ready (peer-initiated hello) features=0x%04x",
+                 static_cast<unsigned>(peer_features_));
     } else {
         // A second HELLO under a live link means the peer rebooted faster than
         // the silence timer and lost its RAM state with it.
