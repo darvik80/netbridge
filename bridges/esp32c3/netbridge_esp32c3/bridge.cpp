@@ -43,11 +43,16 @@ void Bridge::init(Link* link, WifiSta* wifi) noexcept
     ready_q_ = xQueueCreateStatic(kPoolFrames, sizeof(uint8_t), ready_q_store_, &ready_q_buf_);
     for (uint8_t i = 0; i < kPoolFrames; ++i) xQueueSend(free_q_, &i, 0);
 
+#if NETBRIDGE_BLE
     if (!ble_.init()) {
         ESP_LOGE(kTag, "BLE init failed");
     }
+#endif
 
     hook_sta_rx();
+    // Reclaim RX from the Wi-Fi event task as soon as STA_CONNECTED fires
+    // (esp_netif registers its own cb first; we register WifiSta after it).
+    wifi_->set_rx_hook(&Bridge::s_rx_hook, this);
     const uint32_t now = now_ms();
     last_rx_ms_ = now;
     last_ping_ms_ = now;
@@ -59,7 +64,9 @@ void Bridge::init(Link* link, WifiSta* wifi) noexcept
     for (;;) {
         pump_uart();
         drain_wifi_rx();
+#if NETBRIDGE_BLE
         drain_ble_evt();
+#endif
 
         const uint32_t now = now_ms();
         poll_wifi(now);
@@ -74,8 +81,31 @@ void Bridge::log_line(const char* text, size_t len) noexcept
 {
     if (!ready_ || !text || len == 0) return;
     if (len > kLogTextMax) len = kLogTextMax;
+
+    // ESP-IDF lines look like "I (123) tag: …" (optional ANSI). Map to netlink
+    // levels: 1=debug 2=info 3=warn 4=crit — heartbeats use D and stay quiet
+    // on the host when its console filter is INFO+.
+    size_t i = 0;
+    while (i < len) {
+        if (text[i] != '\033') break;
+        while (i < len && text[i] != 'm') ++i;
+        if (i < len) ++i;
+    }
+    uint8_t level = 2;
+    if (i < len) {
+        switch (text[i]) {
+        case 'E': case 'e': level = 4; break;
+        case 'W': case 'w': level = 3; break;
+        case 'I': case 'i': level = 2; break;
+        case 'D': case 'd':
+        case 'V': case 'v':
+        case 'T': case 't': level = 1; break;
+        default: break;
+        }
+    }
+
     uint8_t body[kLogTextMax + 1];
-    body[0] = 2;   // info
+    body[0] = level;
     std::memcpy(body + 1, text, len);
     send_frame(netlink::FrameType::Log, netlink::Chan::Log, 0, 0, body,
                static_cast<uint16_t>(len + 1));
@@ -113,11 +143,24 @@ void Bridge::poll_wifi(uint32_t now) noexcept
         wifi_up_ = up;
         wifi_reason_ = s.last_reason;
         if (up) hook_sta_rx();
-    }
-
-    if (ready_ && wifi_reported_ != wifi_up_) {
+        // Association often wins the race against the UART handshake. Publish
+        // immediately when the link is already ready; do not wait for the
+        // wifi_reported_ edge, which can be stuck true from enter_ready().
+        if (ready_) {
+            report_wifi(wifi_up_, wifi_reason_);
+            wifi_reported_ = wifi_up_;
+            last_wifi_evt_ms_ = now;
+        }
+    } else if (ready_ && wifi_reported_ != wifi_up_) {
         report_wifi(wifi_up_, wifi_reason_);
         wifi_reported_ = wifi_up_;
+        last_wifi_evt_ms_ = now;
+    } else if (ready_ && wifi_up_ && now - last_wifi_evt_ms_ >= 10000u) {
+        // Occasional EVT_UP refresh if the first report after handshake was lost.
+        // Quiet: the UART frame still goes out; skip the INFO spam that drowned BLE logs.
+        report_wifi(true, wifi_reason_, /*log=*/false);
+        wifi_reported_ = true;
+        last_wifi_evt_ms_ = now;
     }
 
     if (s.configured && !up && now - last_reconnect_ms_ >= kReconnectMs) {
@@ -146,6 +189,7 @@ void Bridge::timers(uint32_t now) noexcept
             rx_allowance_ = netlink::kRxWindowBytes;
             send_window(rx_allowance_);
         }
+#if NETBRIDGE_BLE
         if (ble_adv_req_id_ != 0) {
             netlink::Status st{};
             if (ble_.take_adv_result(st)) {
@@ -153,6 +197,7 @@ void Bridge::timers(uint32_t now) noexcept
                 ble_adv_req_id_ = 0;
             }
         }
+#endif
         return;
     }
 
@@ -196,6 +241,10 @@ void Bridge::handle_frame(const netlink::FrameView& f) noexcept
         }
         break;
     case netlink::FrameType::Ping:
+        // STM32 keeps sending Ping after we drop ready_ (e.g. brief silence during
+        // a USB-JTAG reset). Hellos from us refresh its last_rx so it never
+        // re-sends Hello — without this, the link stays half-open and EVT_UP dies.
+        if (!ready_) enter_ready();
         send_pong(f.req_id, f.payload, f.len);
         break;
     case netlink::FrameType::Pong:
@@ -214,7 +263,8 @@ void Bridge::handle_frame(const netlink::FrameView& f) noexcept
         handle_baud(f);
         break;
     case netlink::FrameType::Req:
-        if (ready_) handle_req(f);
+        if (!ready_) enter_ready();
+        handle_req(f);
         break;
     default:
         break;
@@ -330,6 +380,7 @@ void Bridge::handle_req(const netlink::FrameView& f) noexcept
     case netlink::CtrlOp::IfInfo:
         op_if_info(f.req_id);
         break;
+#if NETBRIDGE_BLE
     case netlink::CtrlOp::BleEnable:
     case netlink::CtrlOp::BleDisable:
     case netlink::CtrlOp::BleAdvStart:
@@ -343,6 +394,7 @@ void Bridge::handle_req(const netlink::FrameView& f) noexcept
     case netlink::CtrlOp::BleStatus:
         op_ble(op, f.req_id, body, blen);
         break;
+#endif
     default:
         reply(f.req_id, netlink::Status::Unsupported, nullptr, 0);
         break;
@@ -379,14 +431,26 @@ void Bridge::handle_baud(const netlink::FrameView& f) noexcept
 
 void Bridge::enter_ready() noexcept
 {
+    const uint32_t now = now_ms();
     ready_ = true;
-    last_ping_ms_ = now_ms();
-    last_window_ms_ = last_ping_ms_;
+    // Peer RX just qualified the handshake (or is about to); keep silence fresh.
+    if (now - last_rx_ms_ > 1000u) last_rx_ms_ = now;
+    last_ping_ms_ = now;
+    last_window_ms_ = now;
     tx_credit_ = netlink::kRxWindowBytes;
     rx_allowance_ = netlink::kRxWindowBytes;
     send_window(rx_allowance_);
-    wifi_reported_ = !wifi_up_;
+    // Refresh from the radio before publishing: wifi_up_ may still be false if
+    // STA_CONNECTED raced ahead of the first poll_wifi() tick.
+    {
+        const WifiSta::Snapshot s = wifi_->snapshot();
+        wifi_up_ = s.state == netlink::WifiState::Connected;
+        wifi_reason_ = s.last_reason;
+    }
     if (wifi_up_) hook_sta_rx();
+    report_wifi(wifi_up_, wifi_reason_);
+    wifi_reported_ = wifi_up_;
+    last_wifi_evt_ms_ = now;
     ESP_LOGI(kTag, "link ready (%s, %lu bit/s)", Link::name(),
              static_cast<unsigned long>(link_->baud()));
     ESP_LOGI(kTag, "free heap %lu bytes (min %lu)",
@@ -403,6 +467,11 @@ void Bridge::hook_sta_rx() noexcept
     }
 }
 
+void Bridge::s_rx_hook(void* ctx) noexcept
+{
+    static_cast<Bridge*>(ctx)->hook_sta_rx();
+}
+
 void Bridge::reset_link(bool switch_to_default_baud) noexcept
 {
     ready_ = false;
@@ -412,7 +481,9 @@ void Bridge::reset_link(bool switch_to_default_baud) noexcept
     decoder_.reset();
     wifi_reported_ = !wifi_up_;
     last_hello_ms_ = 0;
+#if NETBRIDGE_BLE
     ble_adv_req_id_ = 0;
+#endif
     if (ota_active_) ota_fail();
     if (switch_to_default_baud && Link::kRateSwitchable &&
         link_->baud() != netlink::kDefaultBaud) {
@@ -421,7 +492,7 @@ void Bridge::reset_link(bool switch_to_default_baud) noexcept
     }
 }
 
-void Bridge::report_wifi(bool up, uint8_t reason) noexcept
+void Bridge::report_wifi(bool up, uint8_t reason, bool log) noexcept
 {
     uint8_t body[1 + sizeof(netlink::EvtUp)] = {};
     if (up) {
@@ -437,10 +508,18 @@ void Bridge::report_wifi(bool up, uint8_t reason) noexcept
         std::memcpy(body + 1, &e, sizeof e);
         send_frame(netlink::FrameType::Evt, netlink::Chan::Control, 0, 0, body,
                    static_cast<uint16_t>(1 + sizeof e));
+        if (log) {
+            ESP_LOGI(kTag, "EVT_UP %.*s ch %u rssi %d",
+                     static_cast<int>(s.ssid_len), s.ssid,
+                     static_cast<unsigned>(s.channel), static_cast<int>(s.rssi));
+        }
     } else {
         body[0] = static_cast<uint8_t>(netlink::Evt::Down);
         body[1] = reason;
         send_frame(netlink::FrameType::Evt, netlink::Chan::Control, 0, 0, body, 2);
+        if (log) {
+            ESP_LOGW(kTag, "EVT_DOWN reason %u", static_cast<unsigned>(reason));
+        }
     }
 }
 
@@ -535,8 +614,13 @@ void Bridge::op_wifi_config(uint16_t req_id, const uint8_t* body, uint16_t len) 
     if (pass_len > 0) std::memcpy(pass, body + 2 + ssid_len, pass_len);
     pass[pass_len] = '\0';
 
-    const bool ok = wifi_->configure(ssid, pass_len > 0 ? pass : "", (flags & netlink::kWifiSave) != 0);
-    reply(req_id, ok ? netlink::Status::Ok : netlink::Status::Invalid, nullptr, 0);
+    // Reply before configure(): NVS + disconnect/connect can stall this task
+    // (no UART pump / pings), which made the STM32 hit its 3 s Req timeout and
+    // both sides' silence timers in lockstep.
+    reply(req_id, netlink::Status::Ok, nullptr, 0);
+    if (!wifi_->configure(ssid, pass_len > 0 ? pass : "", (flags & netlink::kWifiSave) != 0)) {
+        ESP_LOGW(kTag, "WIFI_CONFIG apply failed for SSID '%s'", ssid);
+    }
 }
 
 void Bridge::op_wifi_status(uint16_t req_id) noexcept
@@ -550,6 +634,8 @@ void Bridge::op_wifi_status(uint16_t req_id) noexcept
     r.ssid_len = s.ssid_len;
     std::memcpy(r.ssid, s.ssid, s.ssid_len);
     std::memcpy(r.bssid, s.bssid, sizeof r.bssid);
+    r.channel = s.channel;
+    esp_wifi_get_mac(WIFI_IF_STA, r.sta_mac);
     reply(req_id, netlink::Status::Ok, reinterpret_cast<const uint8_t*>(&r), sizeof r);
 }
 
@@ -713,6 +799,7 @@ void Bridge::ota_fail() noexcept
     ESP_LOGW(kTag, "OTA aborted after %lu bytes", static_cast<unsigned long>(ota_written_));
 }
 
+#if NETBRIDGE_BLE
 bool Bridge::parse_uuid(const uint8_t* body, uint16_t len, uint16_t& consumed,
                         const uint8_t*& uuid, uint8_t& uuid_len) noexcept
 {
@@ -876,6 +963,8 @@ void Bridge::op_ble(netlink::CtrlOp op, uint16_t req_id, const uint8_t* body,
         break;
     }
 }
+
+#endif // NETBRIDGE_BLE
 
 void Bridge::s_on_frame(const netlink::FrameView& f, void* ctx) noexcept
 {

@@ -89,6 +89,8 @@ public:
     netlink::Status wifi_connect() noexcept;
     /** @brief Drop the Wi-Fi association. */
     netlink::Status wifi_disconnect() noexcept;
+    /** @brief Query the peer radio state into @p out (and refresh wifi_up_ on Connected). */
+    netlink::Status wifi_status(netlink::WifiStatusReply& out) noexcept;
 
     /** @brief Fetch the peer's link statistics. */
     netlink::Status stats(netlink::LinkStats& out) noexcept;
@@ -293,6 +295,7 @@ private:
     uint8_t                baud_next_ = 0;   ///< Ladder index to try first on the next upgrade.
 
     WifiUp                 wifi_up_{};
+    bool                   wifi_is_up_ = false;
 
     /** @brief C3 log lines queued for the app thread (single producer/consumer). */
     struct PeerLogLine {

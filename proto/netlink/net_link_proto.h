@@ -217,7 +217,7 @@ struct __attribute__((packed)) HelloAck {
 static_assert(sizeof(HelloAck) == 10u, "HelloAck is part of the wire contract");
 
 /** @brief EVT UP payload. */
-struct EvtUp {
+struct __attribute__((packed)) EvtUp {
     int8_t   rssi;      ///< dBm.
     uint8_t  channel;   ///< Wi-Fi channel.
     uint8_t  bssid[6];  ///< Access point BSSID.
@@ -242,8 +242,10 @@ struct __attribute__((packed)) WifiStatusReply {
     uint8_t  ssid_len;   ///< 0..32.
     char     ssid[32];   ///< Not NUL-terminated.
     uint8_t  bssid[6];   ///< Access point BSSID.
+    uint8_t  sta_mac[6]; ///< Station address the AP associates with.
+    uint8_t  channel;    ///< Wi-Fi channel, 0 when unknown.
 };
-static_assert(sizeof(WifiStatusReply) == 57u, "WifiStatusReply is part of the wire contract");
+static_assert(sizeof(WifiStatusReply) == 64u, "WifiStatusReply is part of the wire contract");
 
 /** @brief IF_INFO reply body. */
 struct __attribute__((packed)) IfInfoReply {

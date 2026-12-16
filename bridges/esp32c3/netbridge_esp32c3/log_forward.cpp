@@ -11,7 +11,7 @@
 
 namespace {
 
-constexpr int kSlots    = 8;
+constexpr int kSlots    = 24;   ///< Was 8: EVT_UP/NimBLE spam dropped peer log lines.
 constexpr size_t kTextMax = 120;
 
 struct Line {

@@ -35,7 +35,9 @@ void NetLink::init(DataSink sink, void* sink_ctx, PumpFn pump, void* pump_ctx) n
     phy_.flush_rx();
 
     last_rx_ms_ = ticks();
-    last_hello_ms_ = 0;   // send the first HELLO on the first tick()
+    // Emit the first HELLO immediately so bring-up does not wait a full period
+    // (and so the console shows TX activity even before the peer answers).
+    send_hello();
 }
 
 void NetLink::pump_once() noexcept
@@ -142,7 +144,10 @@ void NetLink::link_lost() noexcept
         phy_.flush_rx();
         phy_.set_baud(netlink::kDefaultBaud);
     }
-    if (wifi_cb_) wifi_cb_(false, wifi_cb_ctx_);
+    if (wifi_is_up_) {
+        wifi_is_up_ = false;
+        if (wifi_cb_) wifi_cb_(false, wifi_cb_ctx_);
+    }
 }
 
 bool NetLink::send_frame(netlink::FrameType type, netlink::Chan chan, uint8_t flags,
@@ -165,8 +170,8 @@ void NetLink::send_hello() noexcept
     hello.version = netlink::kVersion;
     hello.max_frame = netlink::kDefaultMaxFrame;
     hello.features = kFeatures;
-    send_frame(netlink::FrameType::Hello, netlink::Chan::Control, 0, 0,
-               reinterpret_cast<const uint8_t*>(&hello), sizeof hello);
+    (void)send_frame(netlink::FrameType::Hello, netlink::Chan::Control, 0, 0,
+                     reinterpret_cast<const uint8_t*>(&hello), sizeof hello);
 }
 
 void NetLink::send_window(uint16_t bytes) noexcept
@@ -252,6 +257,9 @@ void NetLink::handle_hello(const uint8_t* p, uint8_t len) noexcept
         LOG_WARN("net", "netlink: peer is built for the other physical link, this build uses %s",
                  kTransportName);
     }
+    // Peer-initiated HELLO is the common C3 path; capture features here or
+    // peer_has_ble() stays false forever (C3 rarely sends HELLO_ACK afterward).
+    peer_features_ = hello.features;
 
     netlink::HelloAck ack{};
     ack.version    = netlink::kVersion;
@@ -262,18 +270,23 @@ void NetLink::handle_hello(const uint8_t* p, uint8_t len) noexcept
     ack.fw_patch   = 0;
     ack.reset_reason = 0xFF;
     ack.needs_provisioning = 0;
-    send_frame(netlink::FrameType::HelloAck, netlink::Chan::Control, 0, 0,
-               reinterpret_cast<const uint8_t*>(&ack), sizeof ack);
+    if (!send_frame(netlink::FrameType::HelloAck, netlink::Chan::Control, 0, 0,
+                    reinterpret_cast<const uint8_t*>(&ack), sizeof ack)) {
+        LOG_WARN("net", "netlink: HelloAck TX failed");
+    }
 
     if (!ready_) {
         ready_ = true;
         last_ping_ms_ = ticks();
+        last_window_ms_ = last_ping_ms_;
         rx_outstanding_ = netlink::kRxWindowBytes;
         send_window(rx_outstanding_);
         LOG_INFO("net", "netlink: peer ready (peer-initiated hello)");
     } else {
         // A second HELLO under a live link means the peer rebooted faster than
-        // the silence timer and lost its RAM state with it.
+        // the silence timer and lost its RAM state with it. Do not clear the
+        // Wi-Fi association here: C3 may also emit Hellos while recovering from
+        // a half-open UART link, and dropping associated_ strands DHCP/static IP.
         peer_restarted_ = 1;
     }
 }
@@ -337,15 +350,23 @@ void NetLink::handle_control(const netlink::FrameView& f) noexcept
                 wifi_up_.channel = up.channel;
                 std::memcpy(wifi_up_.bssid, up.bssid, sizeof wifi_up_.bssid);
                 std::memcpy(wifi_up_.sta_mac, up.sta_mac, sizeof wifi_up_.sta_mac);
-                LOG_INFO("net", "wifi up: %s ch %u rssi %d dBm",
-                         wifi_up_.ssid, static_cast<unsigned>(wifi_up_.channel),
-                         static_cast<int>(wifi_up_.rssi));
-                if (wifi_cb_) wifi_cb_(true, wifi_cb_ctx_);
+                const bool was_up = wifi_is_up_;
+                wifi_is_up_ = true;
+                if (!was_up) {
+                    LOG_INFO("net", "wifi up: %s ch %u rssi %d dBm",
+                             wifi_up_.ssid, static_cast<unsigned>(wifi_up_.channel),
+                             static_cast<int>(wifi_up_.rssi));
+                    if (wifi_cb_) wifi_cb_(true, wifi_cb_ctx_);
+                }
             }
             break;
         case netlink::Evt::Down:
-            LOG_WARN("net", "wifi down (reason %u)", f.len >= 2 ? static_cast<unsigned>(f.payload[1]) : 0u);
-            if (wifi_cb_) wifi_cb_(false, wifi_cb_ctx_);
+            if (wifi_is_up_) {
+                wifi_is_up_ = false;
+                LOG_WARN("net", "wifi down (reason %u)",
+                         f.len >= 2 ? static_cast<unsigned>(f.payload[1]) : 0u);
+                if (wifi_cb_) wifi_cb_(false, wifi_cb_ctx_);
+            }
             break;
         case netlink::Evt::LogDrop:
             if (f.len >= 3) {
@@ -475,9 +496,13 @@ netlink::Status NetLink::request_frame(netlink::FrameType type, uint8_t op,
 
     const uint32_t start = ticks();
     while (resp_pending_) {
+        const uint32_t now = ticks();
         poll();
+        // Keep heartbeats alive: a blocking Req must not starve Ping/Window or
+        // the C3 silence timer will drop a healthy link.
+        tick(now);
         pump_once();
-        if (ticks() - start >= 3000u) {
+        if (now - start >= 3000u) {
             resp_pending_ = false;
             return netlink::Status::Timeout;
         }
@@ -511,6 +536,33 @@ netlink::Status NetLink::wifi_connect() noexcept
 netlink::Status NetLink::wifi_disconnect() noexcept
 {
     return request(netlink::CtrlOp::WifiDisconnect, nullptr, 0);
+}
+
+netlink::Status NetLink::wifi_status(netlink::WifiStatusReply& out) noexcept
+{
+    resp_cap_ = sizeof out;
+    const netlink::Status st = request(netlink::CtrlOp::WifiStatus, nullptr, 0);
+    if (st == netlink::Status::Ok && resp_len_ >= sizeof out) {
+        std::memcpy(&out, resp_buf_, sizeof out);
+        if (static_cast<netlink::WifiState>(out.state) == netlink::WifiState::Connected) {
+            uint8_t n = out.ssid_len > sizeof wifi_up_.ssid ? sizeof wifi_up_.ssid : out.ssid_len;
+            std::memcpy(wifi_up_.ssid, out.ssid, n);
+            wifi_up_.ssid[n] = '\0';
+            wifi_up_.rssi = out.rssi;
+            wifi_up_.channel = out.channel;
+            std::memcpy(wifi_up_.bssid, out.bssid, sizeof wifi_up_.bssid);
+            std::memcpy(wifi_up_.sta_mac, out.sta_mac, sizeof wifi_up_.sta_mac);
+            if (!wifi_is_up_) {
+                wifi_is_up_ = true;
+                LOG_INFO("net", "wifi up: %s ch %u rssi %d dBm",
+                         wifi_up_.ssid, static_cast<unsigned>(wifi_up_.channel),
+                         static_cast<int>(wifi_up_.rssi));
+                if (wifi_cb_) wifi_cb_(true, wifi_cb_ctx_);
+            }
+        }
+    }
+    resp_cap_ = sizeof resp_buf_;
+    return st;
 }
 
 netlink::Status NetLink::ble_enable() noexcept

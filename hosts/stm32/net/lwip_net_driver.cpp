@@ -1,5 +1,6 @@
 #include "net/lwip_net_driver.h"
 
+#include <cstdio>
 #include <cstring>
 
 #include "lwip/dhcp.h"
@@ -972,19 +973,40 @@ void LwipNetDriver::run()
         }
         link_was_ready_ = netlink_.ready();
 
+        // Push credentials only while the peer is not yet associated. A WIFI_CONFIG
+        // while already up forces disconnect/reconnect on the C3, drops DHCP on wl0,
+        // and blocks this thread up to 3 s waiting for the reply.
         if (netlink_.ready() && !boot_wifi_sent_ && wifi_ssid_ && wifi_ssid_[0] != '\0' &&
             static_cast<int32_t>(now - wifi_retry_at_ms_) >= 0) {
-            boot_wifi_sent_ = true;
-            const netlink::Status st = netlink_.wifi_config(wifi_ssid_, wifi_pass_, true);
-            if (st == netlink::Status::Unsupported) {
-                // Retrying cannot succeed: the peer firmware does not implement
-                // the operation at all, unlike a transient rejection.
-                LOG_WARN("net", "peer does not accept Wi-Fi config, leaving Wi-Fi unprovisioned");
-            } else if (st != netlink::Status::Ok) {
-                LOG_WARN("net", "C3 rejected Wi-Fi config (%u)", static_cast<unsigned>(st));
-                boot_wifi_sent_ = false;
-                wifi_retry_at_ms_ = now + kWifiRetryMs;
+            if (associated_) {
+                boot_wifi_sent_ = true;
+            } else {
+                boot_wifi_sent_ = true;
+                const netlink::Status st = netlink_.wifi_config(wifi_ssid_, wifi_pass_, true);
+                if (st == netlink::Status::Unsupported) {
+                    // Retrying cannot succeed: the peer firmware does not implement
+                    // the operation at all, unlike a transient rejection.
+                    LOG_WARN("net", "peer does not accept Wi-Fi config, leaving Wi-Fi unprovisioned");
+                } else if (st == netlink::Status::Timeout) {
+                    // No reply within 3 s: UART/netlink RX died or C3 is wedged, not a bad SSID.
+                    LOG_WARN("net", "Wi-Fi config timed out (no reply from C3)");
+                    boot_wifi_sent_ = false;
+                    wifi_retry_at_ms_ = now + kWifiRetryMs;
+                } else if (st != netlink::Status::Ok) {
+                    LOG_WARN("net", "C3 rejected Wi-Fi config (%u)", static_cast<unsigned>(st));
+                    boot_wifi_sent_ = false;
+                    wifi_retry_at_ms_ = now + kWifiRetryMs;
+                }
             }
+        }
+
+        // EVT_UP can be lost across a half-open handshake; poll WIFI_STATUS as a
+        // backstop so static/DHCP bring-up is not stuck on wifi=down forever.
+        if (netlink_.ready() && !associated_ &&
+            static_cast<int32_t>(now - wifi_status_at_ms_) >= 0) {
+            wifi_status_at_ms_ = now + 2000u;
+            netlink::WifiStatusReply st{};
+            (void)netlink_.wifi_status(st);
         }
 
         if (netlink_.ready()) {

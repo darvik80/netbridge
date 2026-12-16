@@ -37,7 +37,7 @@ a mismatch is reported rather than silently mis-framed.
 
 Both pins are fixed constants in `uart_link.h` (`kRxPin`, `kTxPin`) rather than a menuconfig,
 because the bridge is built for one harness; the receiver sits on GPIO6 so that it lines up
-with the ESP32-C3 host defaults, and UART0 stays the console at 115200 bit/s. The line is
+with the ESP32-C3 host defaults, and USB-JTAG stays the console. The line is
 8N1 with hardware flow control off, received into an 8 KiB driver ring, and it boots at
 115200 bit/s before the host raises it over the ladder — the bridge accepts a rate change by
 draining its transmitter, setting the divisor and flushing the receiver, so no byte is in

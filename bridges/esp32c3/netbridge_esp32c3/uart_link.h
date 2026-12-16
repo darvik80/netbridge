@@ -15,8 +15,7 @@ public:
     /** @brief The line rate is negotiated over the Baud request. */
     static constexpr bool kRateSwitchable = true;
 
-    // The harness connects C3 GPIO6 to STM32 PB10 and GPIO7 to PB11, so the
-    // C3 transmitter has to sit on GPIO7 to reach USART3_RX.
+    // Harness: C3 GPIO7 → STM32 PB11 (RX), GPIO6 ← STM32 PB10 (TX).
     /** @brief TX pin (C3 -> STM32 RX, PB11). */
     static constexpr int kTxPin = 7;
     /** @brief RX pin (C3 <- STM32 TX, PB10). */

@@ -360,10 +360,21 @@ int BridgeBle::gatt_access(uint16_t /*conn*/, uint16_t attr, struct ble_gatt_acc
 netlink::Status BridgeBle::register_gatt() noexcept
 {
     if (gatt_registered_) return netlink::Status::Ok;
-    if (service_count_ == 0) return netlink::Status::Invalid;
 
     GattTables& t = tables();
     t = {};
+
+    if (service_count_ == 0) {
+        // Stack bring-up without advertising: empty GATT DB is fine.
+        t.svcs[0] = {};
+        int rc = ble_gatts_count_cfg(t.svcs);
+        if (rc != 0) return netlink::Status::NoMemory;
+        rc = ble_gatts_add_svcs(t.svcs);
+        if (rc != 0) return netlink::Status::NoMemory;
+        gatt_registered_ = true;
+        db_frozen_ = true;
+        return netlink::Status::Ok;
+    }
 
     for (uint8_t si = 0; si < service_count_; ++si) {
         fill_uuid(t.svc_uuid[si], services_[si].uuid, services_[si].uuid_len);
@@ -414,6 +425,14 @@ netlink::Status BridgeBle::start_stack_if_needed() noexcept
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+
+    // Just Works bonding for peers that require encryption.
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
 
     ble_svc_gap_init();
     ble_svc_gatt_init();
@@ -468,6 +487,12 @@ netlink::Status BridgeBle::start_advertising() noexcept
     advertising_ = true;
     ESP_LOGI(kTag, "advertising as %s", adv_name_[0] ? adv_name_ : "(no-name)");
     return netlink::Status::Ok;
+}
+
+netlink::Status BridgeBle::ensure_stack() noexcept
+{
+    enabled_ = true;
+    return start_stack_if_needed();
 }
 
 netlink::Status BridgeBle::enable() noexcept

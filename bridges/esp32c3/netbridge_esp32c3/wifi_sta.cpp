@@ -28,6 +28,9 @@ char g_pass[kMaxPass + 1] = {};
 
 esp_netif_t* g_netif = nullptr;
 
+WifiSta::RxHook g_rx_hook     = nullptr;
+void*           g_rx_hook_ctx = nullptr;
+
 void copy_text(char* dst, size_t cap, const char* src, size_t len) noexcept
 {
     const size_t n = len > cap - 1 ? cap - 1 : len;
@@ -99,6 +102,9 @@ void on_wifi_event(void*, esp_event_base_t, int32_t id, void* data) noexcept
         ESP_LOGI(kTag, "associated with %.*s ch %u rssi %d",
                  static_cast<int>(ev->ssid_len), reinterpret_cast<const char*>(ev->ssid),
                  static_cast<unsigned>(have_ap ? ap.primary : 0), have_ap ? ap.rssi : 0);
+        // esp_netif reclaims the STA RX cb on connect; hand it back to the bridge now,
+        // not on the next 100 ms poll — otherwise DHCP offers for the STM32 are dropped.
+        if (g_rx_hook) g_rx_hook(g_rx_hook_ctx);
         return;
     }
 
@@ -124,7 +130,17 @@ bool WifiSta::start() noexcept
     if (esp_event_loop_create_default() != ESP_OK) return false;
     g_netif = esp_netif_create_default_wifi_sta();
     if (!g_netif) return false;
-    esp_netif_dhcpc_stop(g_netif);   // the STM32 owns the IP stack on this bridge
+    // STM32 owns IPv4/DHCP; C3 is an L2 bridge only. DHCP must stay stopped, but
+    // esp_netif still expects a valid static IP on connect — otherwise it logs
+    // "invalid static ip" and the default STA RX callback can keep the path.
+    esp_netif_dhcpc_stop(g_netif);
+    {
+        esp_netif_ip_info_t ip = {};
+        esp_netif_set_ip4_addr(&ip.ip, 192, 0, 0, 2);
+        esp_netif_set_ip4_addr(&ip.netmask, 255, 255, 255, 255);
+        esp_netif_set_ip4_addr(&ip.gw, 0, 0, 0, 0);
+        esp_netif_set_ip_info(g_netif, &ip);
+    }
 
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     if (esp_wifi_init(&init) != ESP_OK) return false;
@@ -140,8 +156,9 @@ bool WifiSta::start() noexcept
     }
     if (esp_wifi_start() != ESP_OK) return false;
     esp_wifi_set_ps(WIFI_PS_NONE);
-
-    if (configured()) esp_wifi_connect();
+    // Do not connect here: WIFI_EVENT_STA_START already calls esp_wifi_connect()
+    // when credentials are loaded. A second connect races and logs
+    // "sta is connecting, return error".
     return true;
 }
 
@@ -162,6 +179,19 @@ bool WifiSta::configure(const char* ssid, const char* pass, bool save) noexcept
         if (e != ESP_OK) return false;
     }
 
+    // Same SSID already associated: keep the link. A disconnect/reconnect here
+    // drops DHCP on the STM32 and opens a window where esp_netif owns RX again.
+    portENTER_CRITICAL(&g_mux);
+    const bool same_ssid = g_snap.state == netlink::WifiState::Connected &&
+                           g_snap.ssid_len == ssid_len &&
+                           std::memcmp(g_snap.ssid, ssid, ssid_len) == 0;
+    portEXIT_CRITICAL(&g_mux);
+    if (same_ssid) {
+        std::memset(g_pass, 0, sizeof g_pass);
+        if (pass) std::memcpy(g_pass, pass, pass_len);
+        return true;
+    }
+
     std::memset(g_pass, 0, sizeof g_pass);
     if (pass) std::memcpy(g_pass, pass, pass_len);
 
@@ -176,6 +206,12 @@ bool WifiSta::configure(const char* ssid, const char* pass, bool save) noexcept
     esp_wifi_disconnect();
     esp_wifi_connect();
     return true;
+}
+
+void WifiSta::set_rx_hook(RxHook hook, void* ctx) noexcept
+{
+    g_rx_hook     = hook;
+    g_rx_hook_ctx = ctx;
 }
 
 bool WifiSta::connect() noexcept

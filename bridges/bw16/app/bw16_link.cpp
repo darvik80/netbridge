@@ -528,6 +528,8 @@ void Bw16Link::op_wifi_status(uint16_t req_id) noexcept
     r.ssid_len = s.ssid_len;
     std::memcpy(r.ssid, s.ssid, s.ssid_len);
     std::memcpy(r.bssid, s.bssid, sizeof r.bssid);
+    r.channel = s.channel;
+    std::memcpy(r.sta_mac, xnetif[0].hwaddr, sizeof r.sta_mac);
     reply(req_id, netlink::Status::Ok, reinterpret_cast<const uint8_t*>(&r), sizeof r);
 }
 

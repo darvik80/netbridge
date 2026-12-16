@@ -9,7 +9,9 @@
 #include "freertos/queue.h"
 #include "link.h"
 #include "mbedtls/sha256.h"
+#if NETBRIDGE_BLE
 #include "bridge_ble.h"
+#endif
 #include "netlink/net_link_codec.h"
 #include "netlink/net_link_config.h"
 #include "netlink/net_link_proto.h"
@@ -51,7 +53,10 @@ private:
         (Link::kRateSwitchable ? static_cast<uint16_t>(netlink::kFeatureBaud) : 0u)
         | (NETLINK_TRANSPORT_SPI ? static_cast<uint16_t>(netlink::kFeatureSpi) : 0u)
         | netlink::kFeatureLog | netlink::kFeatureStats | netlink::kFeatureOta
-        | netlink::kFeatureBle;
+#if NETBRIDGE_BLE
+        | netlink::kFeatureBle
+#endif
+        ;
 
     static constexpr int kPoolFrames = 8;
     static constexpr uint16_t kMaxBridgeFrame = 1520;
@@ -64,6 +69,7 @@ private:
 
     static void s_on_frame(const netlink::FrameView& f, void* ctx) noexcept;
     static esp_err_t s_wifi_rx(void* buffer, uint16_t len, void* eb) noexcept;
+    static void s_rx_hook(void* ctx) noexcept;
 
     void pump_uart() noexcept;
     void drain_wifi_rx() noexcept;
@@ -80,7 +86,7 @@ private:
 
     void enter_ready() noexcept;
     void reset_link(bool switch_to_default_baud) noexcept;
-    void report_wifi(bool up, uint8_t reason) noexcept;
+    void report_wifi(bool up, uint8_t reason, bool log = true) noexcept;
     void hook_sta_rx() noexcept;
 
     bool send_frame(netlink::FrameType type, netlink::Chan chan, uint8_t flags,
@@ -104,16 +110,20 @@ private:
     void ota_write(const uint8_t* data, uint16_t len) noexcept;
     void ota_fail() noexcept;
 
+#if NETBRIDGE_BLE
     void drain_ble_evt() noexcept;
     void op_ble(netlink::CtrlOp op, uint16_t req_id, const uint8_t* body, uint16_t len) noexcept;
     static bool parse_uuid(const uint8_t* body, uint16_t len, uint16_t& consumed,
                            const uint8_t*& uuid, uint8_t& uuid_len) noexcept;
+#endif
 
     Link*           link_ = nullptr;
     WifiSta*        wifi_ = nullptr;
+#if NETBRIDGE_BLE
     BridgeBle       ble_{};
-    netlink::Decoder decoder_;
     uint16_t        ble_adv_req_id_ = 0;
+#endif
+    netlink::Decoder decoder_;
 
     bool     ready_ = false;
     uint32_t last_rx_ms_ = 0;
@@ -121,6 +131,7 @@ private:
     uint32_t last_ping_ms_ = 0;
     uint32_t last_window_ms_ = 0;
     uint32_t last_wifi_poll_ms_ = 0;
+    uint32_t last_wifi_evt_ms_ = 0;
     uint32_t last_reconnect_ms_ = 0;
     uint32_t last_ping_token_ = 0;
     uint32_t baud_set_ms_ = 0;

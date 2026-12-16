@@ -1,11 +1,15 @@
 #include "uart_link.h"
 
+#include "driver/gpio.h"
 #include "driver/uart.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 
 namespace {
+constexpr const char* kTag = "uart_link";
 constexpr uart_port_t kPort = UART_NUM_1;
 constexpr int kRxRingBytes  = 8192;
+constexpr int kTxRingBytes  = 2048;
 } // namespace
 
 bool UartLink::init(uint32_t baud) noexcept
@@ -20,10 +24,20 @@ bool UartLink::init(uint32_t baud) noexcept
         .source_clk = UART_SCLK_DEFAULT,
     };
 
-    if (uart_driver_install(kPort, kRxRingBytes, 0, 0, nullptr, 0) != ESP_OK) return false;
-    if (uart_param_config(kPort, &cfg) != ESP_OK) return false;
-    if (uart_set_pin(kPort, kTxPin, kRxPin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK)
+    // Non-zero TX ring avoids short blocking writes stalling the bridge task.
+    if (uart_driver_install(kPort, kRxRingBytes, kTxRingBytes, 0, nullptr, 0) != ESP_OK) {
+        ESP_LOGE(kTag, "uart_driver_install failed");
         return false;
+    }
+    if (uart_param_config(kPort, &cfg) != ESP_OK) {
+        ESP_LOGE(kTag, "uart_param_config failed");
+        return false;
+    }
+    if (uart_set_pin(kPort, kTxPin, kRxPin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK) {
+        ESP_LOGE(kTag, "uart_set_pin TX=%d RX=%d failed", kTxPin, kRxPin);
+        return false;
+    }
+    gpio_set_pull_mode(static_cast<gpio_num_t>(kRxPin), GPIO_PULLUP_ONLY);
 
     uart_flush_input(kPort);
     baud_ = baud;

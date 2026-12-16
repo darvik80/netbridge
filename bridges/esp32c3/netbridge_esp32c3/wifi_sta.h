@@ -26,8 +26,17 @@ public:
         uint8_t  last_reason;
     };
 
+    /** @brief Called after STA_CONNECTED once esp_netif has reclaimed RX. */
+    using RxHook = void (*)(void* ctx);
+
     /** @brief Bring up the station and reconnect with stored credentials. */
     bool start() noexcept;
+
+    /**
+     * @brief Register a hook that reclaims the Wi-Fi RX path for L2 bridging.
+     * Must run after esp_netif's connect handler (this class registers later).
+     */
+    void set_rx_hook(RxHook hook, void* ctx) noexcept;
 
     /** @brief Apply credentials and connect; @p save persists them in NVS. */
     bool configure(const char* ssid, const char* pass, bool save) noexcept;
