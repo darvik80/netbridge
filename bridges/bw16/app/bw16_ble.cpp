@@ -5,6 +5,7 @@
 #include "platform_opts_bt.h"
 
 #if defined(CONFIG_BT) && CONFIG_BT
+#include <app_msg.h>
 #include <bte.h>
 #include <gap.h>
 #include <gap_adv.h>
@@ -69,38 +70,46 @@ const T_FUN_GATT_SERVICE_CBS kHostGattCbs = {
     host_gatt_cccd_cb,
 };
 
-T_APP_RESULT host_gap_cb(uint8_t cb_type, void* p_cb_data)
+// Conn state arrives via IO_MSG_TYPE_BT_STATUS / gap_handle_msg, not T_LE_CB_DATA.
+T_APP_RESULT host_gap_cb(uint8_t /*cb_type*/, void* /*p_cb_data*/)
+{
+    return APP_RESULT_SUCCESS;
+}
+
+void handle_gap_io_msg(T_IO_MSG* p_gap_msg)
 {
     Bw16Ble* ble = Bw16Ble::instance();
-    if (!ble) return APP_RESULT_SUCCESS;
-    auto* data = static_cast<T_LE_CB_DATA*>(p_cb_data);
-    switch (cb_type) {
+    if (!ble || !p_gap_msg) return;
+
+    T_LE_GAP_MSG gap_msg;
+    memcpy(&gap_msg, &p_gap_msg->u.param, sizeof(p_gap_msg->u.param));
+
+    switch (p_gap_msg->subtype) {
     case GAP_MSG_LE_CONN_STATE_CHANGE: {
-        const T_GAP_CONN_STATE_CHANGE& ch = *data->p_le_conn_state_change;
+        const uint8_t conn_id = gap_msg.msg_data.gap_conn_state_change.conn_id;
+        const auto new_state =
+            static_cast<T_GAP_CONN_STATE>(gap_msg.msg_data.gap_conn_state_change.new_state);
+        const uint8_t cause =
+            static_cast<uint8_t>(gap_msg.msg_data.gap_conn_state_change.disc_cause);
         uint8_t addr[6]{};
         uint8_t addr_type = 0;
-        if (ch.new_state == GAP_CONN_STATE_CONNECTED) {
-            T_GAP_CONN_INFO info{};
-            if (le_get_conn_info(ch.conn_id, &info)) {
-                std::memcpy(addr, info.remote_bd, 6);
-                addr_type = info.remote_bd_type;
-            }
-            ble->on_gap_conn(ch.conn_id, true, addr, addr_type, 0);
-        } else if (ch.new_state == GAP_CONN_STATE_DISCONNECTED) {
-            ble->on_gap_conn(ch.conn_id, false, addr, 0, ch.disc_cause);
+        if (new_state == GAP_CONN_STATE_CONNECTED) {
+            le_get_conn_addr(conn_id, addr, &addr_type);
+            ble->on_gap_conn(conn_id, true, addr, addr_type, 0);
+        } else if (new_state == GAP_CONN_STATE_DISCONNECTED) {
+            ble->on_gap_conn(conn_id, false, addr, 0, cause);
         }
         break;
     }
     default:
         break;
     }
-    return APP_RESULT_SUCCESS;
 }
 
 void fill_uuid16(T_ATTRIB_APPL& a, uint16_t uuid, uint16_t flags, uint16_t vlen,
                  const void* ctx, uint32_t perm)
 {
-    std::memset(&a, 0, sizeof a);
+    memset(&a, 0, sizeof a);
     a.flags = flags;
     a.type_value[0] = LO_WORD(uuid);
     a.type_value[1] = HI_WORD(uuid);
@@ -112,9 +121,9 @@ void fill_uuid16(T_ATTRIB_APPL& a, uint16_t uuid, uint16_t flags, uint16_t vlen,
 void fill_uuid128(T_ATTRIB_APPL& a, const uint8_t uuid[16], uint16_t flags,
                   uint16_t vlen, const void* ctx, uint32_t perm)
 {
-    std::memset(&a, 0, sizeof a);
+    memset(&a, 0, sizeof a);
     a.flags = static_cast<uint16_t>(flags | ATTRIB_FLAG_UUID_128BIT);
-    std::memcpy(a.type_value, uuid, 16);
+    memcpy(a.type_value, uuid, 16);
     a.value_len = vlen;
     a.p_value_context = const_cast<void*>(ctx);
     a.permissions = perm;
@@ -189,7 +198,7 @@ void Bw16Ble::status(netlink::BleStatusReply& out) const noexcept
     out.advertising = advertising_ ? 1 : 0;
     out.connected = connected_ ? 1 : 0;
     out.addr_type = peer_addr_type_;
-    std::memcpy(out.peer_addr, peer_addr_, 6);
+    memcpy(out.peer_addr, peer_addr_, 6);
     out.char_count = char_count_;
 }
 
@@ -199,8 +208,8 @@ netlink::Status Bw16Ble::gatt_clear() noexcept
     service_count_ = 0;
     char_count_ = 0;
     open_service_ = -1;
-    std::memset(services_, 0, sizeof services_);
-    std::memset(chars_, 0, sizeof chars_);
+    memset(services_, 0, sizeof services_);
+    memset(chars_, 0, sizeof chars_);
     return netlink::Status::Ok;
 }
 
@@ -216,7 +225,7 @@ netlink::Status Bw16Ble::gatt_add_service(const uint8_t* uuid, uint8_t uuid_len)
     s = {};
     s.used = true;
     s.uuid_len = uuid_len;
-    std::memcpy(s.uuid, uuid, uuid_len);
+    memcpy(s.uuid, uuid, uuid_len);
     open_service_ = static_cast<int8_t>(service_count_);
     ++service_count_;
     return netlink::Status::Ok;
@@ -241,7 +250,7 @@ netlink::Status Bw16Ble::gatt_add_char(const uint8_t* uuid, uint8_t uuid_len, ui
     c.props = props;
     c.max_len = max_len;
     c.uuid_len = uuid_len;
-    std::memcpy(c.uuid, uuid, uuid_len);
+    memcpy(c.uuid, uuid, uuid_len);
     handle_out = static_cast<uint16_t>(char_count_ + 1);
     ++char_count_;
     return netlink::Status::Ok;
@@ -255,7 +264,7 @@ netlink::Status Bw16Ble::gatt_set_value(uint16_t handle, const uint8_t* data,
     if (!data && len > 0) return netlink::Status::Invalid;
     if (len > c->max_len) return netlink::Status::Invalid;
     if (lock_) xSemaphoreTake(lock_, portMAX_DELAY);
-    if (len > 0) std::memcpy(c->value, data, len);
+    if (len > 0) memcpy(c->value, data, len);
     c->value_len = len;
     if (lock_) xSemaphoreGive(lock_);
     return netlink::Status::Ok;
@@ -280,7 +289,7 @@ void Bw16Ble::on_write(uint8_t service_id, uint16_t attrib_index, const uint8_t*
     if (!c || !data) return;
     if (len > c->max_len) len = c->max_len;
     if (lock_) xSemaphoreTake(lock_, portMAX_DELAY);
-    std::memcpy(c->value, data, len);
+    memcpy(c->value, data, len);
     c->value_len = len;
     if (lock_) xSemaphoreGive(lock_);
 
@@ -288,7 +297,7 @@ void Bw16Ble::on_write(uint8_t service_id, uint16_t attrib_index, const uint8_t*
     msg.type = HostEvt::Write;
     msg.handle = static_cast<uint16_t>((c - chars_) + 1);
     msg.data_len = len;
-    std::memcpy(msg.data, data, len);
+    memcpy(msg.data, data, len);
     push_evt(msg);
 }
 
@@ -312,14 +321,14 @@ void Bw16Ble::on_gap_conn(uint8_t conn_id, bool connected, const uint8_t addr[6]
     if (connected) {
         advertising_ = false;
         peer_addr_type_ = addr_type;
-        if (addr) std::memcpy(peer_addr_, addr, 6);
+        if (addr) memcpy(peer_addr_, addr, 6);
         EvtMsg msg{};
         msg.type = HostEvt::Connected;
         msg.addr_type = addr_type;
-        if (addr) std::memcpy(msg.addr, addr, 6);
+        if (addr) memcpy(msg.addr, addr, 6);
         push_evt(msg);
     } else {
-        std::memset(peer_addr_, 0, 6);
+        memset(peer_addr_, 0, 6);
         peer_addr_type_ = 0;
         EvtMsg msg{};
         msg.type = HostEvt::Disconnected;
@@ -352,7 +361,7 @@ void Bw16Ble::build_service_table(uint8_t svc_idx) noexcept
         // For 128-bit service UUID with VALUE_INCL the UUID follows — Ameba uses
         // ATTRIB_FLAG_UUID_128BIT on the declaration itself in some samples.
         // Use VOID + context pointing at uuid for portability:
-        std::memset(&tbl[n], 0, sizeof tbl[n]);
+        memset(&tbl[n], 0, sizeof tbl[n]);
         tbl[n].flags = ATTRIB_FLAG_LE | ATTRIB_FLAG_VOID;
         tbl[n].type_value[0] = LO_WORD(GATT_UUID_PRIMARY_SERVICE);
         tbl[n].type_value[1] = HI_WORD(GATT_UUID_PRIMARY_SERVICE);
@@ -446,7 +455,9 @@ void Bw16Ble::gap_task_run() noexcept
             if (event == EVENT_IO_TO_APP) {
                 T_IO_MSG io_msg;
                 if (os_msg_recv(g_io_q, &io_msg, 0) == true) {
-                    // unused
+                    if (io_msg.type == IO_MSG_TYPE_BT_STATUS) {
+                        handle_gap_io_msg(&io_msg);
+                    }
                 }
             } else {
                 gap_handle_msg(event);
@@ -544,7 +555,7 @@ netlink::Status Bw16Ble::adv_start(const uint8_t* name, uint8_t name_len, uint8_
         const uint8_t copy = static_cast<uint8_t>((name_len > 18) ? 18 : name_len);
         adv[n++] = static_cast<uint8_t>(copy + 1);
         adv[n++] = GAP_ADTYPE_LOCAL_NAME_COMPLETE;
-        std::memcpy(adv + n, name, copy);
+        memcpy(adv + n, name, copy);
         n = static_cast<uint8_t>(n + copy);
         le_set_gap_param(GAP_PARAM_DEVICE_NAME, copy, const_cast<uint8_t*>(name));
     }
