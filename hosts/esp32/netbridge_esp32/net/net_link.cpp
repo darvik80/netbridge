@@ -349,6 +349,44 @@ void NetLink::handle_control(const netlink::FrameView& f) noexcept
                          static_cast<unsigned>(netlink::get_u16(f.payload + 1)));
             }
             break;
+        case netlink::Evt::BleConnected:
+            if (f.len >= 1 + sizeof(netlink::EvtBleConnected) && ble_cb_) {
+                netlink::EvtBleConnected c{};
+                std::memcpy(&c, f.payload + 1, sizeof c);
+                BleEvt ev{};
+                ev.kind = BleEvtKind::Connected;
+                ev.addr_type = c.addr_type;
+                std::memcpy(ev.addr, c.addr, 6);
+                ble_cb_(ev, ble_cb_ctx_);
+            }
+            break;
+        case netlink::Evt::BleDisconnected:
+            if (ble_cb_) {
+                BleEvt ev{};
+                ev.kind = BleEvtKind::Disconnected;
+                ev.reason = f.len >= 2 ? f.payload[1] : 0;
+                ble_cb_(ev, ble_cb_ctx_);
+            }
+            break;
+        case netlink::Evt::BleWrite:
+            if (f.len >= 3 && ble_cb_) {
+                BleEvt ev{};
+                ev.kind = BleEvtKind::Write;
+                ev.handle = netlink::get_u16(f.payload + 1);
+                ev.data_len = static_cast<uint16_t>(f.len - 3);
+                ev.data = f.payload + 3;
+                ble_cb_(ev, ble_cb_ctx_);
+            }
+            break;
+        case netlink::Evt::BleCccd:
+            if (f.len >= 5 && ble_cb_) {
+                BleEvt ev{};
+                ev.kind = BleEvtKind::Cccd;
+                ev.handle = netlink::get_u16(f.payload + 1);
+                ev.cccd = netlink::get_u16(f.payload + 3);
+                ble_cb_(ev, ble_cb_ctx_);
+            }
+            break;
         }
         break;
 
@@ -411,7 +449,7 @@ netlink::Status NetLink::request_frame(netlink::FrameType type, uint8_t op,
     if (!ready_) return netlink::Status::NoLink;
     if (len > sizeof resp_buf_) return netlink::Status::Invalid;
 
-    uint8_t body[192];
+    uint8_t body[280];
     if (static_cast<size_t>(len) + 1u > sizeof body) return netlink::Status::Invalid;
     body[0] = op;
     if (len > 0 && payload) std::memcpy(body + 1, payload, len);
@@ -467,6 +505,120 @@ netlink::Status NetLink::wifi_connect() noexcept
 netlink::Status NetLink::wifi_disconnect() noexcept
 {
     return request(netlink::CtrlOp::WifiDisconnect, nullptr, 0);
+}
+
+netlink::Status NetLink::ble_enable() noexcept
+{
+    if (!peer_has_ble()) return netlink::Status::Unsupported;
+    return request(netlink::CtrlOp::BleEnable, nullptr, 0);
+}
+
+netlink::Status NetLink::ble_disable() noexcept
+{
+    if (!peer_has_ble()) return netlink::Status::Unsupported;
+    return request(netlink::CtrlOp::BleDisable, nullptr, 0);
+}
+
+netlink::Status NetLink::ble_adv_start(const char* name, uint8_t flags) noexcept
+{
+    if (!peer_has_ble()) return netlink::Status::Unsupported;
+    const size_t name_len = name ? std::strlen(name) : 0u;
+    if (name_len > 20) return netlink::Status::Invalid;
+    uint8_t body[22];
+    body[0] = static_cast<uint8_t>(name_len);
+    if (name_len > 0) std::memcpy(body + 1, name, name_len);
+    body[1 + name_len] = flags;
+    return request(netlink::CtrlOp::BleAdvStart, body,
+                   static_cast<uint16_t>(2 + name_len));
+}
+
+netlink::Status NetLink::ble_adv_stop() noexcept
+{
+    if (!peer_has_ble()) return netlink::Status::Unsupported;
+    return request(netlink::CtrlOp::BleAdvStop, nullptr, 0);
+}
+
+netlink::Status NetLink::ble_gatt_clear() noexcept
+{
+    if (!peer_has_ble()) return netlink::Status::Unsupported;
+    return request(netlink::CtrlOp::BleGattClear, nullptr, 0);
+}
+
+netlink::Status NetLink::ble_gatt_add_service(const uint8_t* uuid, uint8_t uuid_len) noexcept
+{
+    if (!peer_has_ble()) return netlink::Status::Unsupported;
+    if (!uuid || (uuid_len != netlink::kBleUuid16 && uuid_len != netlink::kBleUuid128)) {
+        return netlink::Status::Invalid;
+    }
+    uint8_t body[17];
+    body[0] = uuid_len;
+    std::memcpy(body + 1, uuid, uuid_len);
+    return request(netlink::CtrlOp::BleGattAddService, body,
+                   static_cast<uint16_t>(1 + uuid_len));
+}
+
+netlink::Status NetLink::ble_gatt_add_char(const uint8_t* uuid, uint8_t uuid_len, uint8_t props,
+                                           uint16_t max_len, uint16_t& handle_out) noexcept
+{
+    handle_out = 0;
+    if (!peer_has_ble()) return netlink::Status::Unsupported;
+    if (!uuid || (uuid_len != netlink::kBleUuid16 && uuid_len != netlink::kBleUuid128)) {
+        return netlink::Status::Invalid;
+    }
+    uint8_t body[20];
+    body[0] = uuid_len;
+    std::memcpy(body + 1, uuid, uuid_len);
+    body[1 + uuid_len] = props;
+    netlink::put_u16(body + 2 + uuid_len, max_len);
+    resp_cap_ = 2;
+    const netlink::Status st =
+        request(netlink::CtrlOp::BleGattAddChar, body,
+                static_cast<uint16_t>(3 + uuid_len));
+    if (st == netlink::Status::Ok && resp_len_ >= 2) {
+        handle_out = netlink::get_u16(resp_buf_);
+    }
+    resp_cap_ = sizeof resp_buf_;
+    return st;
+}
+
+netlink::Status NetLink::ble_gatt_set_value(uint16_t handle, const uint8_t* data,
+                                            uint16_t len) noexcept
+{
+    if (!peer_has_ble()) return netlink::Status::Unsupported;
+    if (len > 244) return netlink::Status::Invalid;
+    uint8_t body[246];
+    netlink::put_u16(body, handle);
+    if (len > 0 && data) std::memcpy(body + 2, data, len);
+    return request(netlink::CtrlOp::BleGattSetValue, body,
+                   static_cast<uint16_t>(2 + len));
+}
+
+netlink::Status NetLink::ble_notify(uint16_t handle, const uint8_t* data, uint16_t len) noexcept
+{
+    if (!peer_has_ble()) return netlink::Status::Unsupported;
+    if (len > 244) return netlink::Status::Invalid;
+    uint8_t body[246];
+    netlink::put_u16(body, handle);
+    if (len > 0 && data) std::memcpy(body + 2, data, len);
+    return request(netlink::CtrlOp::BleNotify, body, static_cast<uint16_t>(2 + len));
+}
+
+netlink::Status NetLink::ble_disconnect() noexcept
+{
+    if (!peer_has_ble()) return netlink::Status::Unsupported;
+    return request(netlink::CtrlOp::BleDisconnect, nullptr, 0);
+}
+
+netlink::Status NetLink::ble_status(netlink::BleStatusReply& out) noexcept
+{
+    if (!peer_has_ble()) return netlink::Status::Unsupported;
+    resp_cap_ = sizeof out;
+    const netlink::Status st = request(netlink::CtrlOp::BleStatus, nullptr, 0);
+    if (st == netlink::Status::Ok && resp_len_ == sizeof out) {
+        std::memcpy(&out, resp_buf_, sizeof out);
+    }
+    resp_cap_ = sizeof resp_buf_;
+    return st;
 }
 
 netlink::Status NetLink::stats(netlink::LinkStats& out) noexcept

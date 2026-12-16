@@ -40,6 +40,27 @@ public:
         uint8_t sta_mac[6];
     };
 
+    /** @brief Host-facing BLE event from the bridge. */
+    enum class BleEvtKind : uint8_t {
+        Connected    = 1,
+        Disconnected = 2,
+        Write        = 3,
+        Cccd         = 4,
+    };
+
+    struct BleEvt {
+        BleEvtKind kind;
+        uint16_t   handle;
+        uint16_t   cccd;
+        uint8_t    addr[6];
+        uint8_t    addr_type;
+        uint16_t   data_len;
+        const uint8_t* data; ///< points into the frame buffer for Write only
+        uint8_t    reason;   ///< Disconnected
+    };
+
+    using BleCb = void (*)(const BleEvt& ev, void* ctx);
+
     NetLink() noexcept = default;
 
     /** @brief Bind the receive path and start the physical link. */
@@ -97,6 +118,33 @@ public:
         wifi_cb_ = fn;
         wifi_cb_ctx_ = ctx;
     }
+
+    /** @brief Callback for BLE connection / GATT write / CCCD events. */
+    void set_ble_cb(BleCb fn, void* ctx) noexcept
+    {
+        ble_cb_ = fn;
+        ble_cb_ctx_ = ctx;
+    }
+
+    /** @brief true when the peer advertised kFeatureBle in HELLO_ACK. */
+    bool peer_has_ble() const noexcept
+    {
+        return (peer_features_ & netlink::kFeatureBle) != 0;
+    }
+
+    netlink::Status ble_enable() noexcept;
+    netlink::Status ble_disable() noexcept;
+    netlink::Status ble_adv_start(const char* name, uint8_t flags = 0) noexcept;
+    netlink::Status ble_adv_stop() noexcept;
+    netlink::Status ble_gatt_clear() noexcept;
+    netlink::Status ble_gatt_add_service(const uint8_t* uuid, uint8_t uuid_len) noexcept;
+    netlink::Status ble_gatt_add_char(const uint8_t* uuid, uint8_t uuid_len, uint8_t props,
+                                      uint16_t max_len, uint16_t& handle_out) noexcept;
+    netlink::Status ble_gatt_set_value(uint16_t handle, const uint8_t* data,
+                                       uint16_t len) noexcept;
+    netlink::Status ble_notify(uint16_t handle, const uint8_t* data, uint16_t len) noexcept;
+    netlink::Status ble_disconnect() noexcept;
+    netlink::Status ble_status(netlink::BleStatusReply& out) noexcept;
 
     /** @brief Non-fatal framing counters since boot. */
     uint32_t crc_errors() const noexcept { return crc_errors_; }
@@ -194,6 +242,8 @@ private:
     void*                  sink_ctx_ = nullptr;
     void (*wifi_cb_)(bool, void*) = nullptr;
     void*                  wifi_cb_ctx_ = nullptr;
+    BleCb                  ble_cb_ = nullptr;
+    void*                  ble_cb_ctx_ = nullptr;
 
     bool                   ready_ = false;
     uint32_t               last_rx_ms_ = 0;
@@ -204,7 +254,7 @@ private:
     uint16_t               pending_req_id_ = 0;
     bool                   resp_pending_ = false;
     netlink::Status        resp_status_ = netlink::Status::Timeout;
-    uint8_t                resp_buf_[160]{};
+    uint8_t                resp_buf_[280]{};
     uint16_t               resp_len_ = 0;
     uint16_t               resp_cap_ = 0;
 

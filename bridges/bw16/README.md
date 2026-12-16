@@ -60,6 +60,19 @@ the STM32 keeps its boot rate. RX runs from the UART interrupt into an
 FIFO; TX is synchronous. UART0 stays with the SDK console, and the SPI1 pins
 remain unused in this mode.
 
+## BLE (host-driven GATT)
+
+The bridge advertises `kFeatureBle`. The ESP (or other) host builds a GATT
+database over netlink (`BleEnable`, `BleGattAddService` / `BleGattAddChar`,
+`BleAdvStart`, `BleNotify`, …). Characteristic values are cached on the BW16;
+writes and CCCD updates arrive as `Evt::BleWrite` / `Evt::BleCccd`.
+
+AmebaD Wi-Fi STA and BLE peripheral run together (`wifi_btcoex_set_bt_on`).
+`build.sh` turns on `CONFIG_BT` / `CONFIG_BT_EN` / `CONFIG_BT_PERIPHERAL` in
+the SDK `platform_autoconf.h` so `amebad_bsp` is linked. SoftAP-style Wi-Fi
+provisioning on the host can use BLE instead of SoftAP when the radio lives
+on this bridge.
+
 ## Wi-Fi and bridging
 
 - The SDK's own init thread brings up lwIP and `wifi_on(RTW_MODE_STA)`; the

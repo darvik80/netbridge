@@ -89,6 +89,7 @@ enum Feature : uint16_t {
     kFeatureStats  = 1u << 2,  ///< Peer answers Stats requests.
     kFeatureOta    = 1u << 3,  ///< Peer accepts OTA chunks.
     kFeatureSpi    = 1u << 4,  ///< Peer runs the SPI physical link, not the UART.
+    kFeatureBle    = 1u << 5,  ///< Peer implements host-driven BLE GATT (BW16).
 };
 
 /** @brief Control operation codes carried in Req/Resp on Chan::Control. */
@@ -103,6 +104,37 @@ enum class CtrlOp : uint8_t {
     OtaEnd         = 8,  ///< no payload; resp status after verification.
     OtaAbort       = 9,  ///< no payload.
     IfInfo         = 10, ///< resp: IfInfoReply.
+    BleEnable      = 11, ///< start BLE stack (peripheral).
+    BleDisable     = 12, ///< stop advertising, disconnect, tear down GATT.
+    BleAdvStart    = 13, ///< name (u8 len + bytes) + flags u8; register pending GATT + advertise.
+    BleAdvStop     = 14, ///< stop advertising.
+    BleGattClear   = 15, ///< drop pending GATT (before AdvStart / after Disable).
+    BleGattAddService = 16, ///< uuid; begin a primary service in the pending DB.
+    BleGattAddChar = 17, ///< uuid + props u8 + max_len u16; resp: handle u16.
+    BleGattSetValue = 18, ///< handle u16 + data; update cached value.
+    BleNotify      = 19, ///< handle u16 + data; notification if CCCD enabled.
+    BleDisconnect  = 20, ///< drop the active BLE connection.
+    BleStatus      = 21, ///< resp: BleStatusReply.
+};
+
+/** @brief BLE characteristic property bits (BleGattAddChar props). */
+enum : uint8_t {
+    kBlePropRead     = 1u << 0,
+    kBlePropWrite    = 1u << 1,
+    kBlePropWriteNr  = 1u << 2,
+    kBlePropNotify   = 1u << 3,
+    kBlePropIndicate = 1u << 4,
+};
+
+/** @brief UUID size discriminator in BLE payloads. */
+enum : uint8_t {
+    kBleUuid16  = 2,
+    kBleUuid128 = 16,
+};
+
+/** @brief BleAdvStart flags. */
+enum : uint8_t {
+    kBleAdvGeneral = 1u << 0, ///< GAP general discoverable (default when 0).
 };
 
 /** @brief WifiConfig flags. */
@@ -131,6 +163,10 @@ enum class Evt : uint8_t {
     Up      = 1,  ///< Wi-Fi associated (L2 up): rssi i8, channel u8, bssid 6, ssid.
     Down    = 2,  ///< Association lost: reason u8.
     LogDrop = 3,  ///< C3 dropped log lines (best effort): count u16.
+    BleConnected    = 4, ///< peer addr[6] + addr_type u8.
+    BleDisconnected = 5, ///< reason u8.
+    BleWrite        = 6, ///< handle u16 + data.
+    BleCccd         = 7, ///< handle u16 + cccd u16.
 };
 
 /** @brief C3 association state in WifiStatus/IfInfo replies. */
@@ -217,6 +253,24 @@ struct __attribute__((packed)) IfInfoReply {
     uint8_t netmask[16]; ///< NUL-terminated dotted quad.
 };
 static_assert(sizeof(IfInfoReply) == 49u, "IfInfoReply is part of the wire contract");
+
+/** @brief BLE_STATUS reply body. */
+struct __attribute__((packed)) BleStatusReply {
+    uint8_t  enabled;      ///< 1 when the BLE stack is up.
+    uint8_t  advertising;  ///< 1 when advertising.
+    uint8_t  connected;    ///< 1 when a central is connected.
+    uint8_t  addr_type;    ///< peer address type when connected.
+    uint8_t  peer_addr[6]; ///< peer address when connected, else zeros.
+    uint16_t char_count;   ///< registered characteristic handles.
+};
+static_assert(sizeof(BleStatusReply) == 12u, "BleStatusReply is part of the wire contract");
+
+/** @brief EVT BleConnected payload. */
+struct __attribute__((packed)) EvtBleConnected {
+    uint8_t addr[6];
+    uint8_t addr_type;
+};
+static_assert(sizeof(EvtBleConnected) == 7u, "EvtBleConnected is part of the wire contract");
 
 /** @brief Little-endian helpers shared by both firmware sides. */
 inline void put_u16(uint8_t* p, uint16_t v) noexcept

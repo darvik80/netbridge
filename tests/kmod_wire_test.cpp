@@ -60,6 +60,7 @@ static_assert(NB_FEATURE_LOG == (uint16_t)netlink::kFeatureLog, "Log feature bit
 static_assert(NB_FEATURE_STATS == (uint16_t)netlink::kFeatureStats, "Stats feature bit drifted");
 static_assert(NB_FEATURE_OTA == (uint16_t)netlink::kFeatureOta, "OTA feature bit drifted");
 static_assert(NB_FEATURE_SPI == (uint16_t)netlink::kFeatureSpi, "SPI feature bit drifted");
+static_assert(NB_FEATURE_BLE == (uint16_t)netlink::kFeatureBle, "BLE feature bit drifted");
 
 static_assert(NB_OP_WIFI_CONFIG == (uint8_t)netlink::CtrlOp::WifiConfig, "WifiConfig op drifted");
 static_assert(NB_OP_WIFI_CONNECT == (uint8_t)netlink::CtrlOp::WifiConnect, "WifiConnect op drifted");
@@ -72,8 +73,27 @@ static_assert(NB_OP_OTA_BEGIN == (uint8_t)netlink::CtrlOp::OtaBegin, "OtaBegin o
 static_assert(NB_OP_OTA_END == (uint8_t)netlink::CtrlOp::OtaEnd, "OtaEnd op drifted");
 static_assert(NB_OP_OTA_ABORT == (uint8_t)netlink::CtrlOp::OtaAbort, "OtaAbort op drifted");
 static_assert(NB_OP_IF_INFO == (uint8_t)netlink::CtrlOp::IfInfo, "IfInfo op drifted");
+static_assert(NB_OP_BLE_ENABLE == (uint8_t)netlink::CtrlOp::BleEnable, "BleEnable op drifted");
+static_assert(NB_OP_BLE_DISABLE == (uint8_t)netlink::CtrlOp::BleDisable, "BleDisable op drifted");
+static_assert(NB_OP_BLE_ADV_START == (uint8_t)netlink::CtrlOp::BleAdvStart, "BleAdvStart op drifted");
+static_assert(NB_OP_BLE_ADV_STOP == (uint8_t)netlink::CtrlOp::BleAdvStop, "BleAdvStop op drifted");
+static_assert(NB_OP_BLE_GATT_CLEAR == (uint8_t)netlink::CtrlOp::BleGattClear,
+	      "BleGattClear op drifted");
+static_assert(NB_OP_BLE_GATT_ADD_SERVICE == (uint8_t)netlink::CtrlOp::BleGattAddService,
+	      "BleGattAddService op drifted");
+static_assert(NB_OP_BLE_GATT_ADD_CHAR == (uint8_t)netlink::CtrlOp::BleGattAddChar,
+	      "BleGattAddChar op drifted");
+static_assert(NB_OP_BLE_GATT_SET_VALUE == (uint8_t)netlink::CtrlOp::BleGattSetValue,
+	      "BleGattSetValue op drifted");
+static_assert(NB_OP_BLE_NOTIFY == (uint8_t)netlink::CtrlOp::BleNotify, "BleNotify op drifted");
+static_assert(NB_OP_BLE_DISCONNECT == (uint8_t)netlink::CtrlOp::BleDisconnect,
+	      "BleDisconnect op drifted");
+static_assert(NB_OP_BLE_STATUS == (uint8_t)netlink::CtrlOp::BleStatus, "BleStatus op drifted");
 
 static_assert(NB_WIFI_SAVE == netlink::kWifiSave, "WIFI_CONFIG save flag drifted");
+static_assert(NB_BLE_PROP_READ == netlink::kBlePropRead, "BLE read prop drifted");
+static_assert(NB_BLE_UUID16 == netlink::kBleUuid16, "BLE uuid16 drifted");
+static_assert(NB_BLE_UUID128 == netlink::kBleUuid128, "BLE uuid128 drifted");
 
 static_assert(NB_STATUS_OK == (uint8_t)netlink::Status::Ok, "Ok status drifted");
 static_assert(NB_STATUS_INVALID == (uint8_t)netlink::Status::Invalid, "Invalid status drifted");
@@ -91,6 +111,12 @@ static_assert(NB_STATUS_BAD_IMAGE == (uint8_t)netlink::Status::BadImage, "BadIma
 static_assert(NB_EVT_UP == (uint8_t)netlink::Evt::Up, "Evt up drifted");
 static_assert(NB_EVT_DOWN == (uint8_t)netlink::Evt::Down, "Evt down drifted");
 static_assert(NB_EVT_LOG_DROP == (uint8_t)netlink::Evt::LogDrop, "Evt log-drop drifted");
+static_assert(NB_EVT_BLE_CONNECTED == (uint8_t)netlink::Evt::BleConnected,
+	      "Evt BleConnected drifted");
+static_assert(NB_EVT_BLE_DISCONNECTED == (uint8_t)netlink::Evt::BleDisconnected,
+	      "Evt BleDisconnected drifted");
+static_assert(NB_EVT_BLE_WRITE == (uint8_t)netlink::Evt::BleWrite, "Evt BleWrite drifted");
+static_assert(NB_EVT_BLE_CCCD == (uint8_t)netlink::Evt::BleCccd, "Evt BleCccd drifted");
 
 static_assert(NB_WIFI_UNCONFIGURED == (uint8_t)netlink::WifiState::Unconfigured,
 	      "unconfigured state drifted");
@@ -161,6 +187,14 @@ static_assert(offsetof(struct nb_if_info_reply, gw) == offsetof(netlink::IfInfoR
 	      "IfInfoReply.gw offset drifted");
 static_assert(offsetof(struct nb_if_info_reply, netmask) == offsetof(netlink::IfInfoReply, netmask),
 	      "IfInfoReply.netmask offset drifted");
+
+static_assert(sizeof(struct nb_ble_status_reply) == sizeof(netlink::BleStatusReply),
+	      "BleStatusReply size drifted");
+static_assert(offsetof(struct nb_ble_status_reply, peer_addr) ==
+		      offsetof(netlink::BleStatusReply, peer_addr),
+	      "BleStatusReply.peer_addr offset drifted");
+static_assert(sizeof(struct nb_evt_ble_connected) == sizeof(netlink::EvtBleConnected),
+	      "EvtBleConnected size drifted");
 
 static_assert(sizeof(struct nb_link_stats) == sizeof(netlink::LinkStats), "LinkStats size drifted");
 static_assert(offsetof(struct nb_link_stats, rx_bytes) == offsetof(netlink::LinkStats, rx_bytes),

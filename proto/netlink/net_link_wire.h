@@ -88,6 +88,7 @@ enum nb_feature {
 	NB_FEATURE_STATS= 1u << 2, /**< peer answers Stats requests. */
 	NB_FEATURE_OTA  = 1u << 3, /**< peer accepts OTA chunks. */
 	NB_FEATURE_SPI  = 1u << 4, /**< peer runs the SPI physical link. */
+	NB_FEATURE_BLE  = 1u << 5, /**< peer implements host-driven BLE GATT. */
 };
 
 /** @brief Control operation codes carried in REQ/RESP on the control channel. */
@@ -102,10 +103,35 @@ enum nb_ctrl_op {
 	NB_OP_OTA_END         = 8,
 	NB_OP_OTA_ABORT       = 9,
 	NB_OP_IF_INFO         = 10, /**< reply: struct nb_if_info_reply. */
+	NB_OP_BLE_ENABLE      = 11,
+	NB_OP_BLE_DISABLE     = 12,
+	NB_OP_BLE_ADV_START   = 13,
+	NB_OP_BLE_ADV_STOP    = 14,
+	NB_OP_BLE_GATT_CLEAR  = 15,
+	NB_OP_BLE_GATT_ADD_SERVICE = 16,
+	NB_OP_BLE_GATT_ADD_CHAR = 17,
+	NB_OP_BLE_GATT_SET_VALUE = 18,
+	NB_OP_BLE_NOTIFY      = 19,
+	NB_OP_BLE_DISCONNECT  = 20,
+	NB_OP_BLE_STATUS      = 21,
 };
 
 /** @brief WIFI_CONFIG flags. */
 #define NB_WIFI_SAVE 1u
+
+/** @brief BLE characteristic property bits. */
+#define NB_BLE_PROP_READ      (1u << 0)
+#define NB_BLE_PROP_WRITE     (1u << 1)
+#define NB_BLE_PROP_WRITE_NR  (1u << 2)
+#define NB_BLE_PROP_NOTIFY    (1u << 3)
+#define NB_BLE_PROP_INDICATE  (1u << 4)
+
+/** @brief UUID size discriminator in BLE payloads. */
+#define NB_BLE_UUID16  2u
+#define NB_BLE_UUID128 16u
+
+/** @brief BleAdvStart flags. */
+#define NB_BLE_ADV_GENERAL (1u << 0)
 
 /** @brief Result codes carried as the first RESP/EVT byte. */
 enum nb_status {
@@ -128,6 +154,10 @@ enum nb_evt {
 	NB_EVT_UP      = 1, /**< Wi-Fi associated: rssi i8, channel u8, bssid 6, ssid. */
 	NB_EVT_DOWN    = 2, /**< association lost: reason u8. */
 	NB_EVT_LOG_DROP= 3, /**< bridge dropped log lines: count u16. */
+	NB_EVT_BLE_CONNECTED    = 4, /**< peer addr[6] + addr_type u8. */
+	NB_EVT_BLE_DISCONNECTED = 5, /**< reason u8. */
+	NB_EVT_BLE_WRITE        = 6, /**< handle u16 + data. */
+	NB_EVT_BLE_CCCD         = 7, /**< handle u16 + cccd u16. */
 };
 
 /** @brief Bridge Wi-Fi state reported in WIFI_STATUS and IF_INFO replies. */
@@ -194,6 +224,22 @@ struct nb_if_info_reply {
 	uint8_t  ip[16];    /**< NUL-terminated dotted quad. */
 	uint8_t  gw[16];
 	uint8_t  netmask[16];
+} __attribute__((packed));
+
+/** @brief BLE_STATUS reply body. */
+struct nb_ble_status_reply {
+	uint8_t  enabled;
+	uint8_t  advertising;
+	uint8_t  connected;
+	uint8_t  addr_type;
+	uint8_t  peer_addr[6];
+	uint16_t char_count;
+} __attribute__((packed));
+
+/** @brief EVT BleConnected payload. */
+struct nb_evt_ble_connected {
+	uint8_t addr[6];
+	uint8_t addr_type;
 } __attribute__((packed));
 
 /** @brief Link statistics exchanged with the STATS request. */
@@ -295,6 +341,10 @@ static_assert(sizeof(struct nb_wifi_status_reply) == 57u,
 	      "nb_wifi_status_reply is part of the wire contract");
 static_assert(sizeof(struct nb_if_info_reply) == 49u,
 	      "nb_if_info_reply is part of the wire contract");
+static_assert(sizeof(struct nb_ble_status_reply) == 12u,
+	      "nb_ble_status_reply is part of the wire contract");
+static_assert(sizeof(struct nb_evt_ble_connected) == 7u,
+	      "nb_evt_ble_connected is part of the wire contract");
 static_assert(sizeof(struct nb_link_stats) == 48u,
 	      "nb_link_stats is part of the wire contract");
 static_assert(NB_MAX_FRAME == 1531u, "frame sizing is part of the wire contract");

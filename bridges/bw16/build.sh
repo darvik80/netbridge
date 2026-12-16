@@ -40,8 +40,33 @@ cp "$REPO"/proto/netlink/net_link_proto.h \
    "$REPO"/proto/netlink/net_link_codec.cpp \
    "$HERE"/app/bw16_$TRANSPORT.h "$HERE"/app/bw16_$TRANSPORT.cpp \
    "$HERE"/app/bw16_wifi.h "$HERE"/app/bw16_wifi.cpp \
+   "$HERE"/app/bw16_ble.h "$HERE"/app/bw16_ble.cpp \
    "$HERE"/app/bw16_link.h "$HERE"/app/bw16_link.cpp \
    "$APP"/
+
+# Enable Ameba BT stack (amebad_bsp) + peripheral profile support for host-driven GATT.
+CONF="$SDK/project/realtek_amebaD_va0_example/inc/inc_hp/platform_autoconf.h"
+if [ -f "$CONF" ]; then
+    python3 - "$CONF" <<'PY'
+import io, re, sys
+path = sys.argv[1]
+src = io.open(path, encoding="utf-8").read()
+def force(name, on=True):
+    global src
+    pat = rf"#undef\s+{name}\b|#define\s+{name}\b.*"
+    repl = f"#define {name} 1" if on else f"#undef  {name}"
+    src2, n = re.subn(pat, repl, src, count=1)
+    if n:
+        src = src2
+    elif on and f"#define {name}" not in src:
+        src = src.replace("#endif", f"#define {name} 1\n#endif", 1)
+force("CONFIG_BT_EN", True)
+force("CONFIG_BT", True)
+force("CONFIG_BT_PERIPHERAL", True)
+io.open(path, "w", encoding="utf-8").write(src)
+print("platform_autoconf.h: CONFIG_BT / CONFIG_BT_EN / CONFIG_BT_PERIPHERAL enabled")
+PY
+fi
 
 cat > "$APP/Makefile" <<EOF
 include \$(MAKE_INCLUDE_GEN)
@@ -55,7 +80,7 @@ vpath %.c \$(DIR)
 vpath %.cpp \$(DIR)
 
 CSRC   = \$(DIR)/main.c
-CXXSRC = \$(DIR)/$LINK_SRC \$(DIR)/bw16_wifi.cpp \$(DIR)/bw16_link.cpp \$(DIR)/net_link_codec.cpp
+CXXSRC = \$(DIR)/$LINK_SRC \$(DIR)/bw16_wifi.cpp \$(DIR)/bw16_ble.cpp \$(DIR)/bw16_link.cpp \$(DIR)/net_link_codec.cpp
 
 OBJS = \$(patsubst %.c,%.o,\$(notdir \$(CSRC))) \$(patsubst %.cpp,%.o,\$(notdir \$(CXXSRC)))
 

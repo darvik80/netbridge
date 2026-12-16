@@ -87,6 +87,7 @@ void NetLinkTask::run() noexcept
 
     link_.init(&NetLinkTask::rx_sink, this);
     link_.set_wifi_cb(&NetLinkTask::wifi_cb, this);
+    link_.set_ble_cb(&NetLinkTask::ble_cb, this);
 
     baud_ = link_.baud();
     xSemaphoreGive(started_);
@@ -102,6 +103,7 @@ void NetLinkTask::run() noexcept
 
         link_.tick(ticks());
         ready_ = link_.ready();
+        peer_has_ble_ = link_.peer_has_ble();
         baud_ = link_.baud();
         credit_ = link_.tx_credit();
 
@@ -398,6 +400,47 @@ void NetLinkTask::handle_command(Command& cmd) noexcept
         link_.demote_baud();
         last_status_ = netlink::Status::Ok;
         break;
+    case CmdType::BleEnable:
+        last_status_ = link_.ble_enable();
+        break;
+    case CmdType::BleDisable:
+        last_status_ = link_.ble_disable();
+        break;
+    case CmdType::BleAdvStart:
+        last_status_ = link_.ble_adv_start(cmd.ssid, cmd.flags);
+        break;
+    case CmdType::BleAdvStop:
+        last_status_ = link_.ble_adv_stop();
+        break;
+    case CmdType::BleGattClear:
+        last_status_ = link_.ble_gatt_clear();
+        break;
+    case CmdType::BleGattAddService:
+        last_status_ = link_.ble_gatt_add_service(cmd.uuid, cmd.uuid_len);
+        break;
+    case CmdType::BleGattAddChar: {
+        uint16_t handle = 0;
+        last_status_ = link_.ble_gatt_add_char(cmd.uuid, cmd.uuid_len, cmd.props,
+                                               cmd.max_len, handle);
+        if (cmd.handle_out) *cmd.handle_out = handle;
+        break;
+    }
+    case CmdType::BleGattSetValue:
+        last_status_ = link_.ble_gatt_set_value(cmd.handle, cmd.data, cmd.len);
+        break;
+    case CmdType::BleNotify:
+        last_status_ = link_.ble_notify(cmd.handle, cmd.data, cmd.len);
+        break;
+    case CmdType::BleDisconnect:
+        last_status_ = link_.ble_disconnect();
+        break;
+    case CmdType::BleStatus:
+        if (cmd.ble_status_out) {
+            last_status_ = link_.ble_status(*cmd.ble_status_out);
+        } else {
+            last_status_ = netlink::Status::Invalid;
+        }
+        break;
     }
 
     done_seq_ = cmd.seq;
@@ -434,6 +477,125 @@ netlink::Status NetLinkTask::wifi_disconnect() noexcept
 {
     Command cmd{};
     cmd.type = CmdType::WifiDisconnect;
+    return submit(cmd);
+}
+
+void NetLinkTask::set_ble_cb(NetLink::BleCb fn, void* ctx) noexcept
+{
+    ble_user_cb_ = fn;
+    ble_user_ctx_ = ctx;
+}
+
+void NetLinkTask::ble_cb(const NetLink::BleEvt& ev, void* ctx) noexcept
+{
+    auto* self = static_cast<NetLinkTask*>(ctx);
+    if (self && self->ble_user_cb_) self->ble_user_cb_(ev, self->ble_user_ctx_);
+}
+
+netlink::Status NetLinkTask::ble_enable() noexcept
+{
+    Command cmd{};
+    cmd.type = CmdType::BleEnable;
+    return submit(cmd);
+}
+
+netlink::Status NetLinkTask::ble_disable() noexcept
+{
+    Command cmd{};
+    cmd.type = CmdType::BleDisable;
+    return submit(cmd);
+}
+
+netlink::Status NetLinkTask::ble_adv_start(const char* name, uint8_t flags) noexcept
+{
+    Command cmd{};
+    cmd.type = CmdType::BleAdvStart;
+    cmd.flags = flags;
+    if (name) {
+        const size_t n = std::strlen(name);
+        if (n > 20) return netlink::Status::Invalid;
+        std::memcpy(cmd.ssid, name, n);
+        cmd.ssid[n] = '\0';
+    }
+    return submit(cmd);
+}
+
+netlink::Status NetLinkTask::ble_adv_stop() noexcept
+{
+    Command cmd{};
+    cmd.type = CmdType::BleAdvStop;
+    return submit(cmd);
+}
+
+netlink::Status NetLinkTask::ble_gatt_clear() noexcept
+{
+    Command cmd{};
+    cmd.type = CmdType::BleGattClear;
+    return submit(cmd);
+}
+
+netlink::Status NetLinkTask::ble_gatt_add_service(const uint8_t* uuid, uint8_t uuid_len) noexcept
+{
+    if (!uuid || (uuid_len != netlink::kBleUuid16 && uuid_len != netlink::kBleUuid128)) {
+        return netlink::Status::Invalid;
+    }
+    Command cmd{};
+    cmd.type = CmdType::BleGattAddService;
+    cmd.uuid_len = uuid_len;
+    std::memcpy(cmd.uuid, uuid, uuid_len);
+    return submit(cmd);
+}
+
+netlink::Status NetLinkTask::ble_gatt_add_char(const uint8_t* uuid, uint8_t uuid_len, uint8_t props,
+                                               uint16_t max_len, uint16_t& handle_out) noexcept
+{
+    handle_out = 0;
+    if (!uuid || (uuid_len != netlink::kBleUuid16 && uuid_len != netlink::kBleUuid128)) {
+        return netlink::Status::Invalid;
+    }
+    Command cmd{};
+    cmd.type = CmdType::BleGattAddChar;
+    cmd.uuid_len = uuid_len;
+    std::memcpy(cmd.uuid, uuid, uuid_len);
+    cmd.props = props;
+    cmd.max_len = max_len;
+    cmd.handle_out = &handle_out;
+    return submit(cmd);
+}
+
+netlink::Status NetLinkTask::ble_gatt_set_value(uint16_t handle, const uint8_t* data,
+                                                uint16_t len) noexcept
+{
+    Command cmd{};
+    cmd.type = CmdType::BleGattSetValue;
+    cmd.handle = handle;
+    cmd.data = data;
+    cmd.len = len;
+    return submit(cmd);
+}
+
+netlink::Status NetLinkTask::ble_notify(uint16_t handle, const uint8_t* data, uint16_t len) noexcept
+{
+    Command cmd{};
+    cmd.type = CmdType::BleNotify;
+    cmd.handle = handle;
+    cmd.data = data;
+    cmd.len = len;
+    return submit(cmd);
+}
+
+netlink::Status NetLinkTask::ble_disconnect() noexcept
+{
+    Command cmd{};
+    cmd.type = CmdType::BleDisconnect;
+    return submit(cmd);
+}
+
+netlink::Status NetLinkTask::ble_status(netlink::BleStatusReply& out) noexcept
+{
+    Command cmd{};
+    cmd.type = CmdType::BleStatus;
+    cmd.ble_status_out = &out;
     return submit(cmd);
 }
 

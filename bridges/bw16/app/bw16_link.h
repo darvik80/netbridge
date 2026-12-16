@@ -13,6 +13,7 @@
 #include "bw16_uart.h"
 #endif
 #include "bw16_wifi.h"
+#include "bw16_ble.h"
 
 // The SDK's u8/u16/u32 macros were dropped by bw16_wifi.h, so the shared
 // Reader/Writer members keep their names.
@@ -58,7 +59,7 @@ private:
     static constexpr uint8_t  kPoolFrames      = 8;
     static constexpr uint16_t kFeatures =
         (BW16_TRANSPORT_SPI ? static_cast<uint16_t>(netlink::kFeatureSpi) : 0u) |
-        netlink::kFeatureLog | netlink::kFeatureStats;
+        netlink::kFeatureLog | netlink::kFeatureStats | netlink::kFeatureBle;
 
     struct PoolSlot {
         uint16_t len;
@@ -77,6 +78,7 @@ private:
     void pump() noexcept;
     void drain_wifi_rx() noexcept;
     void poll_wifi(uint32_t now) noexcept;
+    void drain_ble_evt() noexcept;
     void timers(uint32_t now) noexcept;
     void enter_ready() noexcept;
     void reset_link() noexcept;
@@ -100,9 +102,13 @@ private:
     void op_wifi_scan(uint16_t req_id) noexcept;
     void op_stats(uint16_t req_id) noexcept;
     void op_if_info(uint16_t req_id) noexcept;
+    void op_ble(netlink::CtrlOp op, uint16_t req_id, const uint8_t* body, uint16_t len) noexcept;
+    static bool parse_uuid(const uint8_t* body, uint16_t len, uint16_t& consumed,
+                           const uint8_t*& uuid, uint8_t& uuid_len) noexcept;
 
     Phy              phy_;
     Bw16Wifi         wifi_;
+    Bw16Ble          ble_;
     netlink::Decoder decoder_;
 
     PoolSlot         pool_[kPoolFrames]{};

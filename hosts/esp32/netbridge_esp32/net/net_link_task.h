@@ -72,6 +72,26 @@ public:
     /** @brief Drop the Wi-Fi association. */
     netlink::Status wifi_disconnect() noexcept;
 
+    /** @brief true when the peer advertised kFeatureBle. */
+    bool peer_has_ble() const noexcept { return peer_has_ble_; }
+
+    netlink::Status ble_enable() noexcept;
+    netlink::Status ble_disable() noexcept;
+    netlink::Status ble_adv_start(const char* name, uint8_t flags = 0) noexcept;
+    netlink::Status ble_adv_stop() noexcept;
+    netlink::Status ble_gatt_clear() noexcept;
+    netlink::Status ble_gatt_add_service(const uint8_t* uuid, uint8_t uuid_len) noexcept;
+    netlink::Status ble_gatt_add_char(const uint8_t* uuid, uint8_t uuid_len, uint8_t props,
+                                      uint16_t max_len, uint16_t& handle_out) noexcept;
+    netlink::Status ble_gatt_set_value(uint16_t handle, const uint8_t* data,
+                                       uint16_t len) noexcept;
+    netlink::Status ble_notify(uint16_t handle, const uint8_t* data, uint16_t len) noexcept;
+    netlink::Status ble_disconnect() noexcept;
+    netlink::Status ble_status(netlink::BleStatusReply& out) noexcept;
+
+    /** @brief BLE event callback (invoked on the link task). */
+    void set_ble_cb(NetLink::BleCb fn, void* ctx) noexcept;
+
     /** @brief Fetch the bridge's link statistics. */
     netlink::Status stats(netlink::LinkStats& out) noexcept;
 
@@ -102,6 +122,17 @@ private:
         OtaAbort,
         BaudUpgrade,
         BaudDemote,
+        BleEnable,
+        BleDisable,
+        BleAdvStart,
+        BleAdvStop,
+        BleGattClear,
+        BleGattAddService,
+        BleGattAddChar,
+        BleGattSetValue,
+        BleNotify,
+        BleDisconnect,
+        BleStatus,
     };
 
     struct Command {
@@ -114,6 +145,14 @@ private:
         uint8_t        sha[32];
         char           ssid[33];
         char           pass[65];
+        uint8_t        uuid[16];
+        uint8_t        uuid_len;
+        uint8_t        props;
+        uint8_t        flags;
+        uint16_t       handle;
+        uint16_t       max_len;
+        uint16_t*      handle_out;
+        netlink::BleStatusReply* ble_status_out;
     };
 
     static constexpr int    kTxSlots = 8;
@@ -140,6 +179,7 @@ private:
 
     static void rx_sink(const uint8_t* frame, uint32_t len, void* ctx) noexcept;
     static void wifi_cb(bool up, void* ctx) noexcept;
+    static void ble_cb(const NetLink::BleEvt& ev, void* ctx) noexcept;
     static esp_err_t transmit_cb(void* h, void* buffer, size_t len) noexcept;
     static esp_err_t transmit_wrap_cb(void* h, void* buffer, size_t len, void* eb) noexcept;
     static void rx_free_cb(void* h, void* buffer) noexcept;
@@ -171,11 +211,15 @@ private:
     volatile bool  running_ = false;
     volatile bool  stop_req_ = false;
     volatile bool  ready_ = false;
+    volatile bool  peer_has_ble_ = false;
     volatile uint32_t baud_ = 0;
     volatile uint16_t credit_ = 0;
 
     mutable portMUX_TYPE wifi_mux_ = portMUX_INITIALIZER_UNLOCKED;
     mutable NetLink::WifiUp wifi_up_{};
+
+    NetLink::BleCb ble_user_cb_ = nullptr;
+    void*          ble_user_ctx_ = nullptr;
 
     netlink::Status  last_status_ = netlink::Status::Timeout;
     netlink::LinkStats last_stats_{};
