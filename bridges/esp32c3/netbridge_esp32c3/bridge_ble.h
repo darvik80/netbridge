@@ -43,9 +43,6 @@ public:
 
     bool init() noexcept;
 
-    /** @brief Start NimBLE if needed (no advertising). */
-    netlink::Status ensure_stack() noexcept;
-
     /** @brief true after NimBLE host sync. */
     bool stack_ready() const noexcept { return stack_ready_; }
 

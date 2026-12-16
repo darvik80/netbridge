@@ -489,12 +489,6 @@ netlink::Status BridgeBle::start_advertising() noexcept
     return netlink::Status::Ok;
 }
 
-netlink::Status BridgeBle::ensure_stack() noexcept
-{
-    enabled_ = true;
-    return start_stack_if_needed();
-}
-
 netlink::Status BridgeBle::enable() noexcept
 {
     if (enabled_) return netlink::Status::Ok;

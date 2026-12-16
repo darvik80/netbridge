@@ -1,6 +1,5 @@
 #include "net/lwip_net_driver.h"
 
-#include <cstdio>
 #include <cstring>
 
 #include "lwip/dhcp.h"
