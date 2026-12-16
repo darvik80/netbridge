@@ -22,7 +22,7 @@
 #include "wifi_conf.h"
 #include "rtk_coex.h"
 
-static_assert(sizeof(T_ATTRIB_APPL) <= Bw16Ble::kAttrApplSize,
+static_assert(sizeof(T_ATTRIB_APPL) <= 32,
               "T_ATTRIB_APPL grew — bump ServiceSlot::attr_blob");
 #endif
 
