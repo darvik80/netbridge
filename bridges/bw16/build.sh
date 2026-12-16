@@ -142,6 +142,13 @@ PY
 # example when a Docker container mounts it at /ameba/sdk).
 find "$PROJ/asdk" "$LPROJ/asdk" -name '*.d' -delete
 
+# Force-rebuild FW config + BT BSP after CONFIG_BT_EN flips; otherwise stale
+# objects omit ftl_phy_page_* / btgap wiring from a pre-BLE build.
+rm -f "$PROJ/asdk/build/ram/rtl8721dhp_intfcfg.o" \
+      "$PROJ/asdk/make/target/fwlib"/rtl8721dhp_intfcfg.o \
+      "$PROJ/asdk/make/rtl_bluetooth/amebad_bsp"/*.o 2>/dev/null || true
+find "$PROJ/asdk/make/rtl_bluetooth" -name '*.a' -delete 2>/dev/null || true
+
 # KM0 (project_lp) first: project_hp's image2 step merges the KM4 image with
 # the KM0 image into km0_km4_image2.bin.
 make -C "$LPROJ" all ASDK_TOOLCHAIN="$TC" ASDK_TOOLCHAIN_R="$TC"
