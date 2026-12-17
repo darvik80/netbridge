@@ -1,4 +1,5 @@
 #include "bw16_wifi.h"
+#include "bw16_log.h"
 
 #include <cstdio>
 #include <cstring>
@@ -191,7 +192,7 @@ void Bw16Wifi::handle_cmd(Cmd cmd) noexcept
         taskEXIT_CRITICAL();
         if (connected()) {
             (void)wifi_disconnect();
-            printf("[bw16] wifi disconnected\n");
+            BW16_LOGI("bw16.wifi", "disconnected");
         }
         break;
 
@@ -242,8 +243,8 @@ void Bw16Wifi::attempt_connect() noexcept
         security_known_ = true;
     }
 
-    printf("[bw16] joining %s (security 0x%lx)\n", ssid,
-           static_cast<unsigned long>(security_));
+    BW16_LOGI("bw16.wifi", "joining %s (security 0x%lx)", ssid,
+              static_cast<unsigned long>(security_));
     const int rc = wifi_connect(ssid, static_cast<rtw_security_t>(security_), pass, sl, pl, 0,
                                 nullptr);
     const int err = rc == RTW_SUCCESS ? 0 : wifi_get_last_error();
@@ -267,11 +268,12 @@ void Bw16Wifi::attempt_connect() noexcept
         int ch = 0;
         (void)wifi_get_ap_bssid(ap_mac);
         (void)wifi_get_channel(&ch);
-        printf("[bw16] joined %s ch %d bssid %02x:%02x:%02x:%02x:%02x:%02x (powersave off rc %d)\n",
-               ssid, ch, ap_mac[0], ap_mac[1], ap_mac[2], ap_mac[3], ap_mac[4], ap_mac[5], ps);
+        BW16_LOGI("bw16.wifi",
+                  "joined %s ch %d bssid %02x:%02x:%02x:%02x:%02x:%02x (powersave off rc %d)",
+                  ssid, ch, ap_mac[0], ap_mac[1], ap_mac[2], ap_mac[3], ap_mac[4], ap_mac[5], ps);
     } else {
-        printf("[bw16] join %s failed (rc %d, reason %d), retry in %lu ms\n", ssid, rc, err,
-               static_cast<unsigned long>(kRetryMs));
+        BW16_LOGW("bw16.wifi", "join %s failed (rc %d, reason %d), retry in %lu ms", ssid, rc, err,
+                  static_cast<unsigned long>(kRetryMs));
     }
 }
 

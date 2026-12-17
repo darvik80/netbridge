@@ -42,7 +42,7 @@ clocked and then wedges every later transfer in `HAL_BUSY`. If the READY line
 is missing the transport still clocks a zero chunk every 500 ms, so the slave
 is never left unserved.
 
-Debug log: UART_LOG on PA7/PA8, 115200 8N1 (`[bw16] ...` lines).
+Debug log: UART_LOG on PA7/PA8, 115200 8N1 — `BW16_LOGI/W/E` → `I|W|E (ms) tag: msg` (`bw16_log.h`).
 
 ## UART transport
 

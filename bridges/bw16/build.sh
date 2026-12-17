@@ -45,6 +45,7 @@ cp "$REPO"/proto/netlink/net_link_proto.h \
    "$HERE"/app/bw16_wifi.h "$HERE"/app/bw16_wifi.cpp \
    "$HERE"/app/bw16_ble.h "$HERE"/app/bw16_ble.cpp \
    "$HERE"/app/bw16_link.h "$HERE"/app/bw16_link.cpp \
+   "$HERE"/app/bw16_log.h \
    "$APP"/
 
 # Enable Ameba BT stack (amebad_bsp + btgap.a). Make reads asdk/config/.config;

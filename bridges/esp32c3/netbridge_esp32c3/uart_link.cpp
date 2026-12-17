@@ -6,7 +6,7 @@
 #include "freertos/FreeRTOS.h"
 
 namespace {
-constexpr const char* kTag = "uart_link";
+constexpr const char* kTag = "uart.link";
 constexpr uart_port_t kPort = UART_NUM_1;
 constexpr int kRxRingBytes  = 8192;
 constexpr int kTxRingBytes  = 2048;

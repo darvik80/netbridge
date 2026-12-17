@@ -7,7 +7,7 @@
 #include "esp_timer.h"
 
 namespace {
-constexpr const char* kTag = "spilink";
+constexpr const char* kTag = "spi.link";
 constexpr spi_host_device_t kHost = SPI2_HOST;
 
 uint32_t now_ms() noexcept

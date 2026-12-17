@@ -1,4 +1,5 @@
 #include "bw16_link.h"
+#include "bw16_log.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -102,7 +103,7 @@ void Bw16Link::hook_netif() noexcept
     netif_set_gw(&xnetif[0], &any);
 
     hooked_ = true;
-    printf("[bw16] bridged RX on wlan0\n");
+    BW16_LOGI("bw16", "bridged RX on wlan0");
 }
 
 void Bw16Link::drain_wifi_rx() noexcept
@@ -125,7 +126,7 @@ void Bw16Link::poll_wifi(uint32_t now) noexcept
     if (up != wifi_up_) {
         wifi_up_ = up;
         wifi_reason_ = s.last_reason;
-        printf("[bw16] wifi %s\n", up ? "up" : "down");
+        BW16_LOGI("bw16", "wifi %s", up ? "up" : "down");
     }
 
     if (ready_ && wifi_reported_ != wifi_up_) {
@@ -138,7 +139,7 @@ void Bw16Link::timers(uint32_t now) noexcept
 {
     if (ready_) {
         if (now - last_rx_ms_ >= kSilenceMs) {
-            printf("[bw16] stm32 silent, dropping the link\n");
+            BW16_LOGW("bw16", "peer silent, dropping the link");
             reset_link();
             return;
         }
@@ -276,7 +277,7 @@ void Bw16Link::handle_hello(const uint8_t* p, uint16_t len) noexcept
         scan_req_id_ = 0;
         ble_adv_req_id_ = 0;
         wifi_reported_ = !wifi_up_;
-        printf("[bw16] peer restarted, re-announcing Wi-Fi\n");
+        BW16_LOGI("bw16", "peer restarted, re-announcing Wi-Fi");
     }
 }
 
@@ -298,7 +299,7 @@ void Bw16Link::enter_ready() noexcept
     rx_allowance_ = netlink::kRxWindowBytes;
     send_window(rx_allowance_);
     wifi_reported_ = !wifi_up_;
-    printf("[bw16] link ready (%s %s)\n", Phy::kName, Phy::kRateText);
+    BW16_LOGI("bw16", "link ready (%s %s)", Phy::kName, Phy::kRateText);
     logf(2, "bridge ready (%s %s)", Phy::kName, Phy::kRateText);
 }
 
@@ -777,13 +778,15 @@ extern "C" void bw16_app_start(void)
     static Bw16Link link;
 
     if (!link.init()) {
-        printf("[bw16] transport/Wi-Fi init failed\n");
+        BW16_LOGE("bw16", "transport/Wi-Fi init failed");
         return;
     }
-    printf("[bw16] netlink bridge on %s, %s (ble feature)\n",
-           Bw16Link::Phy::kName, Bw16Link::Phy::kRateText);
+    BW16_LOGI("bw16", "netlink bridge on %s, %s (ble feature)",
+              Bw16Link::Phy::kName, Bw16Link::Phy::kRateText);
 
     const BaseType_t rc =
         xTaskCreate(&Bw16Link::task_entry, "netlink", 1536, &link, tskIDLE_PRIORITY + 3, nullptr);
-    if (rc != pdPASS) printf("[bw16] netlink task create failed\n");
+    if (rc != pdPASS) {
+        BW16_LOGE("bw16", "netlink task create failed");
+    }
 }
