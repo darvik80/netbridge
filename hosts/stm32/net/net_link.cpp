@@ -4,7 +4,11 @@
 
 #include "kernel/rtos.h"
 #include "log.h"
+#if defined(STM32H743xx)
+#include "stm32h743xx.h"
+#else
 #include "stm32f4xx.h"
+#endif
 
 namespace net {
 

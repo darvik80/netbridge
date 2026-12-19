@@ -4,7 +4,11 @@
 
 #include "driver/pin.h"
 #include "netlink/net_link_config.h"
+#if defined(STM32H743xx)
+#error "SPI netlink is not ported to STM32H743 yet"
+#else
 #include "stm32f4xx.h"
+#endif
 
 namespace {
 
