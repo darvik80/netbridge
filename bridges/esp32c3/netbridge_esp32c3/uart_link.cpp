@@ -9,7 +9,7 @@ namespace {
 constexpr const char* kTag = "uart.link";
 constexpr uart_port_t kPort = UART_NUM_1;
 constexpr int kRxRingBytes  = 8192;
-constexpr int kTxRingBytes  = 2048;
+constexpr int kTxRingBytes  = 8192;
 } // namespace
 
 bool UartLink::init(uint32_t baud) noexcept
@@ -53,9 +53,22 @@ size_t UartLink::read(uint8_t* out, size_t cap) noexcept
 bool UartLink::write(const uint8_t* data, size_t len) noexcept
 {
     if (!data || len == 0) return false;
-    const int n = uart_write_bytes(kPort, data, len);
-    if (n != static_cast<int>(len)) return false;
-    return uart_wait_tx_done(kPort, pdMS_TO_TICKS(1000)) == ESP_OK;
+    size_t off = 0;
+    const TickType_t start = xTaskGetTickCount();
+    while (off < len) {
+        const int n = uart_write_bytes(kPort, data + off, len - off);
+        if (n < 0) return false;
+        off += static_cast<size_t>(n);
+        if (off < len && (xTaskGetTickCount() - start) >= pdMS_TO_TICKS(1000)) return false;
+    }
+    return true;
+}
+
+bool UartLink::pending() const noexcept
+{
+    size_t n = 0;
+    if (uart_get_buffered_data_len(kPort, &n) != ESP_OK) return false;
+    return n > 0;
 }
 
 bool UartLink::set_baud(uint32_t baud) noexcept

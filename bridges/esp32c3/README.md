@@ -45,7 +45,9 @@ with the ESP32-C3 host defaults, and USB-JTAG stays the console. The line is
 8N1 with hardware flow control off, received into an 8 KiB driver ring, and it boots at
 115200 bit/s before the host raises it over the ladder — the bridge accepts a rate change by
 draining its transmitter, setting the divisor and flushing the receiver, so no byte is in
-flight when the rate moves.
+flight when the rate moves. A normal frame is queued in an 8 KiB TX ring and the bridge
+loop continues while the UART drains it. The TX ring was 2 KiB, and each frame waited until
+the last byte had left the shifter.
 
 ![SPI link](../../docs/spi-link.svg)
 
@@ -55,7 +57,7 @@ select, and the host only answers.
 
 | Bridge | Signal | STM32 | Direction |
 |--------|--------|-------|-----------|
-| GPIO4 | SCK | PB13 | bridge → host, 5 MHz, mode 0 |
+| GPIO4 | SCK | PB13 | bridge → host, `NETLINK_SPI_CLOCK_HZ` (default 5 MHz; last H743 bench SPI clock 4 MHz), mode 0 |
 | GPIO3 | MOSI | PC3 | bridge → host |
 | GPIO2 | MISO | PB14 | host → bridge |
 | GPIO5 | CS | PB12 | bridge → host, one frame per 1024 bytes |
@@ -77,17 +79,18 @@ spidev (`hosts/linux/README.md`).
 
 ## BLE (host-driven GATT)
 
-The bridge advertises `kFeatureBle` (same wire contract as BW16). The ESP host
-builds a GATT database over netlink (`BleEnable`, `BleGattAddService` /
-`BleGattAddChar`, `BleAdvStart`, `BleNotify`, …). Characteristic values are
-cached on the C3 (`BridgeBle` / NimBLE); writes and CCCD updates arrive as
-`Evt::BleWrite` / `Evt::BleCccd`.
+When BLE is built in, the bridge advertises `kFeatureBle` (same wire contract
+as BW16). The ESP host builds a GATT database over netlink (`BleEnable`,
+`BleGattAddService` / `BleGattAddChar`, `BleAdvStart`, `BleNotify`, …).
+Characteristic values are cached on the C3 (`BridgeBle` / NimBLE); writes and
+CCCD updates arrive as `Evt::BleWrite` / `Evt::BleCccd`.
 
-`sdkconfig.defaults` enables `CONFIG_BT_ENABLED` + `CONFIG_BT_NIMBLE_ENABLED`
-(Bluedroid off). Wi-Fi STA and BLE peripheral share the radio via ESP
-coexistence. SoftAP-style provisioning on the host can use BLE instead of SoftAP
-when the radio lives on this bridge. Adv bring-up runs on a worker so the
-netlink pump keeps answering PING.
+The default C3 build leaves BLE off: `NETBRIDGE_BLE` is OFF and
+`sdkconfig.defaults` leaves `CONFIG_BT_ENABLED` unset. Rebuild with
+`-DNETBRIDGE_BLE=ON` and `CONFIG_BT_ENABLED=y` plus NimBLE to advertise
+`kFeatureBle`. With BLE enabled, Wi-Fi STA and the BLE peripheral share the
+radio via ESP coexistence, and adv bring-up runs on a worker so the netlink
+pump keeps answering PING.
 
 ## Wi-Fi and bridging
 
@@ -106,9 +109,10 @@ a host can tell a power cycle from a watchdog.
 
 ## Protocol parameters
 
-- Features advertised after lock: `Log | Stats | Ota`, plus `Baud` on UART or `Spi` on SPI.
-- Payload 1520 bytes, receive window 4096 bytes of credit, HELLO every 500 ms until answered,
+- Features advertised after lock: `Log | Stats | Ota | Ack`, plus `Baud` on UART or `Spi` on SPI.
+- Payload 1520 bytes, receive window 11680 bytes of credit, HELLO every 500 ms until answered,
   PING every 1000 ms, window refresh every 500 ms, link reset after 3000 ms of silence.
+- With `Ack` on both peers, Data `req_id` is the sequence number. Window carries credit and the cumulative ACK. The retransmit timeout is 40 ms.
 - OTA is real: `esp_ota_begin` / `write` / `end` into the inactive slot with a SHA-256
   verification before the boot partition is flipped, so a failed image never boots.
 

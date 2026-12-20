@@ -36,8 +36,11 @@ public:
     /** @brief Read whatever the driver has buffered; never waits. */
     size_t read(uint8_t* out, size_t cap) noexcept;
 
-    /** @brief Transmit @p len bytes and wait until they leave the shifter. */
+    /** @brief Queue @p len bytes in the TX ring. The shifter drains in the background. */
     bool write(const uint8_t* data, size_t len) noexcept;
+
+    /** @brief True when the RX ring already holds bytes for the bridge loop. */
+    bool pending() const noexcept;
 
     /** @brief Drain the transmitter, then apply @p baud and flush stale RX. */
     bool set_baud(uint32_t baud) noexcept;

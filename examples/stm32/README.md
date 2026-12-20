@@ -9,7 +9,7 @@ use that firmware's board drivers, kernel and lwIP port. A working consumer is
 | --- | --- |
 | `kernel/rtos.h` (`ticks_ms`, `sleep_ms`) | its RTOS or a bare-metal shim |
 | `log.h` (`LOG_INFO`, `LOG_WARN`) | its console logger |
-| `stm32f4xx.h`, `utils/dma_rx_ring.h`, `driver/pin.h`, `driver/uart.h` | board support |
+| `stm32f4xx.h` or `stm32h743xx.h`, `utils/dma_rx_ring.h`, `driver/pin.h`, `driver/uart.h` | board support |
 | lwIP 2.2 with `NO_SYS=1` | its lwIP port |
 | `USART3_IRQHandler` → `net::NetLink::uart_isr()` (UART build) or `SPI2_IRQHandler` / `DMA1_Stream4_IRQHandler` → `net::NetLinkSpi` hooks (SPI build) | its vector table |
 

@@ -56,7 +56,7 @@
 /** @brief Boot rate; the host raises it after the handshake. */
 #define NB_DEFAULT_BAUD 115200u
 /** @brief Credit the host grants the bridge. */
-#define NB_RX_WINDOW_BYTES 8192u
+#define NB_RX_WINDOW_BYTES 11680u
 
 /** @brief Frame kind. */
 enum nb_frame_type {
@@ -65,7 +65,7 @@ enum nb_frame_type {
 	NB_TYPE_REQ       = 3,  /**< control request, req_id correlates with RESP. */
 	NB_TYPE_RESP      = 4,  /**< control response: status byte followed by data. */
 	NB_TYPE_DATA      = 5,  /**< one bridged 802.3 frame, or an OTA chunk. */
-	NB_TYPE_WINDOW    = 6,  /**< credit update in bytes (u16 payload). */
+	NB_TYPE_WINDOW    = 6,  /**< credit u16; with NB_FEATURE_ACK a second u16 is the Data ACK. */
 	NB_TYPE_EVT       = 7,  /**< unsolicited event: association, link loss. */
 	NB_TYPE_PING      = 8,  /**< heartbeat request; payload echoes a token. */
 	NB_TYPE_PONG      = 9,  /**< heartbeat reply, echoes the PING payload. */
@@ -89,6 +89,7 @@ enum nb_feature {
 	NB_FEATURE_OTA  = 1u << 3, /**< peer accepts OTA chunks. */
 	NB_FEATURE_SPI  = 1u << 4, /**< peer runs the SPI physical link. */
 	NB_FEATURE_BLE  = 1u << 5, /**< peer implements host-driven BLE GATT. */
+	NB_FEATURE_ACK  = 1u << 6, /**< Data sequence and cumulative ACK; both peers must set it. */
 };
 
 /** @brief Control operation codes carried in REQ/RESP on the control channel. */

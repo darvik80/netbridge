@@ -99,8 +99,8 @@ because that is the name the SPI core requires of a target description, and it c
 
 Probe refuses a controller that is not a target — the bridge owns the clock, and a master
 controller would be waiting for someone else to start — and refuses any mode but 0. The
-transfer geometry is fixed: one 1024-byte chunk per chip-select frame at 5 MHz, with a 4 KiB
-ring behind it and short chunks zero-padded, because padding reads as framing delimiters on
+transfer geometry is fixed: one 1024-byte chunk per chip-select frame, with the clock set by
+`spi-max-frequency` (5 MHz in the example node), and short chunks zero-padded, because padding reads as framing delimiters on
 the other end. `ready-gpios` is optional; a board that leaves the pin unwired still works,
 since the bridge also probes the line while it looks idle, at the cost of up to 500 ms of
 latency on the first frame after a quiet period.

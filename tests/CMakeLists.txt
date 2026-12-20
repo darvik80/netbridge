@@ -17,6 +17,7 @@ target_include_directories(doctest INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/third_p
 add_executable(netbridge_tests
   test_main.cpp
   net_link_codec_test.cpp
+  net_link_reliable_test.cpp
   kmod_wire_test.cpp
   tx_ready_gate_test.cpp
   net_if_select_test.cpp

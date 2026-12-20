@@ -615,7 +615,6 @@ bool LwipNetDriver::tcp_send_all(uint8_t id, const uint8_t* data, uint32_t len) 
         pump_all();
         note_ack();
         IWDG->KR = 0xAAAAu;
-        kernel::rtos::sleep_ms(2);
     };
 
     while (off < len) {
@@ -699,7 +698,6 @@ bool LwipNetDriver::tcp_drain(uint8_t id, tcp_pcb* pcb) noexcept
                      static_cast<unsigned>(netlink_.tx_credit()));
             return false;
         }
-        kernel::rtos::sleep_ms(2);
     }
 }
 

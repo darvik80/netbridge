@@ -15,6 +15,7 @@
 #include "netlink/net_link_codec.h"
 #include "netlink/net_link_config.h"
 #include "netlink/net_link_proto.h"
+#include "netlink/net_link_reliable.h"
 
 class WifiSta;
 
@@ -55,6 +56,7 @@ private:
     static constexpr uint32_t kWindowRefreshMs = 500u;
     static constexpr uint16_t kBaseFeatures =
         netlink::kFeatureLog | netlink::kFeatureStats | netlink::kFeatureOta
+        | netlink::kFeatureAck
 #if NETBRIDGE_BLE
         | netlink::kFeatureBle
 #endif
@@ -86,7 +88,7 @@ private:
     void handle_frame(const netlink::FrameView& f) noexcept;
     void handle_hello(const uint8_t* p, uint16_t len) noexcept;
     void handle_hello_ack(const uint8_t* p, uint16_t len) noexcept;
-    void handle_bridge_data(const uint8_t* p, uint16_t len) noexcept;
+    void handle_bridge_data(uint16_t seq, const uint8_t* p, uint16_t len) noexcept;
     void handle_req(const netlink::FrameView& f) noexcept;
     void handle_baud(const netlink::FrameView& f) noexcept;
 
@@ -115,6 +117,11 @@ private:
                const uint8_t* data, uint16_t len) noexcept;
     bool send_data(const uint8_t* data, uint16_t len) noexcept;
     bool wait_tx_credit(uint16_t bytes) noexcept;
+    void arm_reliable() noexcept;
+    void disarm_reliable() noexcept;
+    void note_ack(uint16_t ack) noexcept;
+    void service_reliable(uint32_t now) noexcept;
+    bool flush_ack() noexcept;
 
     void op_wifi_config(uint16_t req_id, const uint8_t* body, uint16_t len) noexcept;
     void op_wifi_status(uint16_t req_id) noexcept;
@@ -168,6 +175,14 @@ private:
 
     uint16_t tx_credit_ = netlink::kRxWindowBytes;
     uint16_t rx_allowance_ = netlink::kRxWindowBytes;
+    uint16_t window_grant_ = netlink::kRxWindowBytes;
+    uint16_t peer_features_ = 0;
+    bool     reliable_ = false;
+    bool     ack_pending_ = false;
+    bool     retransmit_busy_ = false;
+    uint32_t last_rtx_log_ms_ = 0;
+    netlink::ReliableRx reliable_rx_{};
+    netlink::ReliableTx reliable_tx_{};
 
     bool     wifi_up_ = false;
     bool     wifi_reported_ = false;

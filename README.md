@@ -8,9 +8,13 @@ the PHY transport.
 Two bridge targets share one wire contract:
 
 - `bridges/esp32c3` — ESP32-C3, ESP-IDF component (`netbridge_esp32c3`),
-  UART or SPI transport, Wi-Fi station, OTA.
+  UART or SPI transport, Wi-Fi station, OTA, host-driven BLE GATT.
 - `bridges/bw16` — RTL8720DN (AmebaD), real-time SDK app, UART or SPI
-  transport, Wi-Fi station, no OTA.
+  transport, Wi-Fi station, host-driven BLE GATT, no OTA.
+
+The ESP32-C3 image listens on UART and SPI at boot and prefers SPI when both
+peers answer. BLE commands travel over the same netlink control channel, so a
+host can build and advertise a GATT database on the bridge radio.
 
 An STM32, an ESP32-family chip or a Linux machine can be the host; all three run
 the same protocol engine and expose an Ethernet-style interface to their IP
@@ -46,6 +50,11 @@ channel for Wi-Fi, stats, info and OTA. A transport advertises itself with the
 `Spi` feature bit; a peer built for the other PHY is noticed and named in a
 warning, because the frames themselves are identical on either line.
 
+When both peers set the `Ack` feature, a Data frame carries a sequence number
+in `req_id`, and the Window payload adds a cumulative ACK after the credit.
+A frame that is not acknowledged within 40 ms is sent again. A peer that does
+not set `Ack` keeps the old unsequenced Data path.
+
 ## Wiring
 
 UART — the STM32 host runs USART3 to the bridge's UART (ESP32-C3 UART1 or
@@ -55,9 +64,19 @@ at the boot rate.
 
 ![UART link](docs/uart-link.svg)
 
-SPI — the bridge is the master and owns the clock, the host is the slave. The
-rate is fixed at 5 MHz; READY tells the master whether the host still has data
-queued, and one chip-select frame carries ~1 KiB.
+SPI — the bridge is the master and owns the clock, the host is the slave.
+The SCK rate is the compile-time value `NETLINK_SPI_CLOCK_HZ`, whose source
+default is 5 MHz. Both ends must be built with the same value. The last SPI
+clock used on the STM32H743 and ESP32-C3 bench was 4 MHz. The bench images
+are currently built for UART. READY tells the master whether the host still
+has data queued, and one chip-select frame carries 1024 bytes.
+
+Each side grants the peer 11680 bytes of credit, matching a TCP window of
+8 × 1460. SPI receive rings and the STM32 transmit FIFO are 16384 bytes, so
+one encoded credit window fits.
+The STM32 host supports both STM32F407 and STM32H743, on UART and on SPI.
+
+History: [CHANGELOG.md](CHANGELOG.md).
 
 ![SPI link](docs/spi-link.svg)
 
@@ -66,8 +85,8 @@ queued, and one chip-select frame carries ~1 KiB.
 `hosts/stm32` is an interface library. Its sources are compiled into the
 consuming firmware target, which supplies the environment they expect:
 
-- `kernel/rtos.h`, `kernel/net_mux.h`, `log.h`, `stm32f4xx.h` — the board
-  kernel;
+- `kernel/rtos.h`, `kernel/net_mux.h`, `log.h`, `stm32f4xx.h` or
+  `stm32h743xx.h` — the board kernel;
 - lwIP 2.2 (`NO_SYS=1`) headers, `netif/ethernet.h`;
 - `utils/dma_rx_ring.h`, `driver/pin.h`, `driver/uart.h` — board drivers.
 
@@ -78,7 +97,8 @@ one bridge image works with either host build. The UART link is USART3 with a
 DMA RX ring: it boots at 115200 bit/s and, when both sides advertise the Baud
 feature, the host walks the rate ladder up to about 4 Mbaud, keeping the highest
 tier that passes the switch handshake and the integrity probe. The SPI link is
-SPI2 slave at 5 MHz.
+SPI2 slave. Its clock is `NETLINK_SPI_CLOCK_HZ`, default 5 MHz; the H743 bench
+uses 4 MHz. H743 uses DMAMUX request routing for the same SPI2 and DMA streams.
 
 A firmware project pulls the component in with FetchContent:
 

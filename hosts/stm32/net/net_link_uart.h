@@ -10,9 +10,9 @@
  *
  * PB10 (TX) / PB11 (RX), AF7, 8N1. RX is a circular DMA1 Stream1 / Channel 4
  * stream into an 8 KiB ring; the USART IDLE interrupt marks each burst end so the
- * CPU sees one interrupt per gap. TX is polled and finishes with TC, which
- * matters when the line rate changes: no byte may still be in the shifter when
- * BRR is rewritten.
+ * CPU sees one interrupt per gap. TX is DMA and returns once the frame is
+ * queued. A baud change still waits for TC, so BRR is rewritten only after
+ * the last byte has left the shifter.
  *
  * The class is free of the OS; the net thread owns it and the ISR body forwards
  * from USART3_IRQHandler.
@@ -27,7 +27,7 @@ public:
     /** @brief Enable clocks, route PB10/PB11, arm DMA RX and become the ISR target. */
     void init() noexcept;
 
-    /** @brief Transmit @p len bytes and wait for the last one to leave the shifter. */
+    /** @brief Queue @p len bytes on the TX DMA stream. Returns before the last bit leaves. */
     bool write(const uint8_t* data, uint16_t len) noexcept;
 
     /** @brief Discard every buffered byte and any latched overrun. */
@@ -61,9 +61,13 @@ private:
     void start_dma() noexcept;
     void stop_dma() noexcept;
     void sync_dma() noexcept;
+    void init_tx_dma() noexcept;
+    void wait_tx_idle() noexcept;
+    bool tx_busy() const noexcept;
 
     DmaRxRing dma_rx_;
     uint32_t  baud_ = 115200u;   // netlink::kDefaultBaud; init() re-applies it.
+    bool      tx_armed_ = false;
 };
 
 #endif

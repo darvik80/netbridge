@@ -1,5 +1,7 @@
 #include "net/net_link_uart.h"
 
+#include <cstring>
+
 #include "driver/pin.h"
 #include "driver/uart.h"
 #include "netlink/net_link_proto.h"
@@ -27,22 +29,37 @@ constexpr uint8_t kIrqPriority = 14;
 
 alignas(4) uint8_t g_rx_storage[DmaRxRing::kCapacity]
     __attribute__((section(".dma_bss")));
+alignas(4) uint8_t g_tx_storage[netlink::kMaxEncodedWire]
+    __attribute__((section(".dma_bss")));
 
 #if defined(STM32H743xx)
 // USART3_RX request 45 on DMAMUX1. Stream 1 keeps the same flag bits as the F407 path.
 DMA_Stream_TypeDef* const kDma = DMA1_Stream1;
+DMA_Stream_TypeDef* const kTxDma = DMA1_Stream2;
 DMAMUX_Channel_TypeDef* const kMux = DMAMUX1_Channel1;
+DMAMUX_Channel_TypeDef* const kTxMux = DMAMUX1_Channel2;
 constexpr uint32_t kUsart3RxRequest = 45u;
+constexpr uint32_t kUsart3TxRequest = 46u;
 constexpr uint32_t kDmaFlags = DMA_LIFCR_CTCIF1 | DMA_LIFCR_CHTIF1
                              | DMA_LIFCR_CTEIF1 | DMA_LIFCR_CDMEIF1
                              | DMA_LIFCR_CFEIF1;
+constexpr uint32_t kTxDmaFlags = DMA_LIFCR_CTCIF2 | DMA_LIFCR_CHTIF2
+                               | DMA_LIFCR_CTEIF2 | DMA_LIFCR_CDMEIF2
+                               | DMA_LIFCR_CFEIF2;
 #else
 // USART3_RX is a fixed DMA1 request: stream 1, channel 4 (RM0090 mapping).
 DMA_Stream_TypeDef* const kDma = DMA1_Stream1;
+// USART3_TX is DMA1 Stream 3 Channel 4. The SPI build owns that stream, and
+// this UART translation unit is not linked into the SPI image.
+DMA_Stream_TypeDef* const kTxDma = DMA1_Stream3;
 constexpr uint32_t kDmaChannelSel = 4u << 25;   // CHSEL = 4
+constexpr uint32_t kTxDmaChannelSel = 4u << 25;
 constexpr uint32_t kDmaFlags = DMA_LIFCR_CTCIF1 | DMA_LIFCR_CHTIF1
                              | DMA_LIFCR_CTEIF1 | DMA_LIFCR_CDMEIF1
                              | DMA_LIFCR_CFEIF1;
+constexpr uint32_t kTxDmaFlags = DMA_LIFCR_CTCIF3 | DMA_LIFCR_CHTIF3
+                               | DMA_LIFCR_CTEIF3 | DMA_LIFCR_CDMEIF3
+                               | DMA_LIFCR_CFEIF3;
 #endif
 
 void clear_rx_errors() noexcept
@@ -80,7 +97,9 @@ void NetLinkUart::init() noexcept
 
     dma_rx_.reset();
     init_dma();
+    init_tx_dma();
     kUart.begin(kBootBaud, Uart::RxMode::Dma);
+    USART3->CR3 |= USART_CR3_DMAT;
     baud_ = kBootBaud;
     clear_rx_errors();
     start_dma();
@@ -127,15 +146,67 @@ void NetLinkUart::sync_dma() noexcept
     DMA1->LIFCR = kDmaFlags;
 }
 
+void NetLinkUart::init_tx_dma() noexcept
+{
+    kTxDma->CR &= ~DMA_SxCR_EN;
+    while (kTxDma->CR & DMA_SxCR_EN) {
+    }
+#if defined(STM32H743xx)
+    kTxMux->CCR = kUsart3TxRequest;
+    kTxDma->CR = DMA_SxCR_MINC | DMA_SxCR_DIR_0;
+    kTxDma->PAR = reinterpret_cast<uint32_t>(&USART3->TDR);
+    DMA1->LIFCR = kTxDmaFlags;
+#else
+    kTxDma->CR = kTxDmaChannelSel | DMA_SxCR_MINC | DMA_SxCR_DIR_0;
+    kTxDma->PAR = reinterpret_cast<uint32_t>(&USART3->DR);
+    DMA1->LIFCR = kTxDmaFlags;
+#endif
+}
+
+bool NetLinkUart::tx_busy() const noexcept
+{
+    if (!tx_armed_) return false;
+    if (kTxDma->CR & DMA_SxCR_EN) return true;
+#if defined(STM32H743xx)
+    return (USART3->ISR & USART_ISR_TC) == 0;
+#else
+    return (USART3->SR & USART_SR_TC) == 0;
+#endif
+}
+
+void NetLinkUart::wait_tx_idle() noexcept
+{
+    for (uint32_t spins = 0; tx_busy(); ++spins) {
+        poll_rx();
+        if (spins > 4'000'000u) return;
+    }
+}
+
 void NetLinkUart::set_baud(uint32_t baud) noexcept
 {
+    wait_tx_idle();
     baud_ = baud;
     kUart.set_baud(baud);
 }
 
 bool NetLinkUart::write(const uint8_t* data, uint16_t len) noexcept
 {
-    kUart.write(reinterpret_cast<const char*>(data), len);
+    if (!data || len == 0 || len > sizeof g_tx_storage) return false;
+    wait_tx_idle();
+    std::memcpy(g_tx_storage, data, len);
+
+    kTxDma->CR &= ~DMA_SxCR_EN;
+    while (kTxDma->CR & DMA_SxCR_EN) {
+    }
+#if defined(STM32H743xx)
+    DMA1->LIFCR = kTxDmaFlags;
+#else
+    DMA1->LIFCR = kTxDmaFlags;
+#endif
+    kTxDma->M0AR = reinterpret_cast<uint32_t>(g_tx_storage);
+    kTxDma->NDTR = len;
+    kTxDma->CR |= DMA_SxCR_EN;
+    tx_armed_ = true;
     return true;
 }
 

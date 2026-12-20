@@ -64,7 +64,8 @@ becomes visible — GPIO17 to the bridge's GPIO6, GPIO16 from its GPIO7.
 ![SPI link](../../docs/esp32-host-spi.svg)
 
 Here the host is the target: the bridge drives the clock and picks the chip select, so
-`spi_slave_initialize()` is used with mode 0 and a fixed 5 MHz, and the host never starts a
+`spi_slave_initialize()` is used with mode 0. The clock comes from the bridge and follows
+`NETLINK_SPI_CLOCK_HZ`, default 5 MHz. The host never starts a
 transfer on its own.
 
 | Signal | Kconfig symbol | esp32c3 | esp32s3 | esp32 |
@@ -77,7 +78,7 @@ transfer on its own.
 
 `NETBRIDGE_SPI_HOST` defaults to 2 so the link stays away from the controller that drives
 flash. Four 1024-byte slices are queued while the host has traffic and one while it is
-idle, fed by an 8 KiB ring, and a slave task named `netlink.spi` keeps them armed. READY
+idle, fed by a 16 KiB ring that holds an encoded 11680-byte credit window, and a slave task named `netlink.spi` keeps them armed. READY
 goes high while bytes are still queued behind the chunk in flight; leave it unwired and
 the bridge falls back to probing the line every 500 ms, which works but adds that much
 latency to the first frame after an idle period.

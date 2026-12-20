@@ -82,10 +82,12 @@ void Bridge::init(WifiSta* wifi) noexcept
         timers(now);
         drain_logs();
 
-        // While SPI is clocking or Wi-Fi still owes a retry, poll every 1 ms.
-        // The old 2 ms pause left READY high and the credit window empty.
-        const bool hot = wifi_hold_n_ != 0 || spi_.busy();
-        vTaskDelay(pdMS_TO_TICKS(hot ? 1 : 2));
+        // UART RX and a pending Wi-Fi retry must not sit behind a sleep.
+        // An idle loop still yields for 1 ms so the Wi-Fi task can run.
+        const bool uart_hot = (active_ == Phy::Uart || active_ == Phy::None) && uart_.pending();
+        const bool hot = wifi_hold_n_ != 0 || spi_.busy() || uart_hot;
+        if (hot) taskYIELD();
+        else vTaskDelay(pdMS_TO_TICKS(1));
     }
 }
 
@@ -153,7 +155,11 @@ void Bridge::pump_links() noexcept
     // that queue has room: stopping the read fills the ring, the master stops
     // clocking, and TCP ACKs toward the STM32 can no longer cross the wire.
     (void)flush_wifi_pending();
-    if (wifi_hold_n_ >= kWifiHold) return;
+    if (wifi_hold_n_ >= kWifiHold) {
+        (void)flush_ack();
+        service_reliable(now_ms());
+        return;
+    }
 
     const bool listen = (active_ == Phy::None);
     const bool take_spi  = listen || active_ == Phy::Spi;
@@ -192,6 +198,8 @@ void Bridge::pump_links() noexcept
     feeding_ = Phy::None;
     // Bytes just freed ring space. Clock again in this same pass.
     spi_.poll();
+    (void)flush_ack();
+    service_reliable(now_ms());
 }
 
 void Bridge::drain_wifi_rx() noexcept
@@ -270,6 +278,8 @@ void Bridge::timers(uint32_t now) noexcept
             rx_allowance_ = netlink::kRxWindowBytes;
             send_window(rx_allowance_);
         }
+        (void)flush_ack();
+        service_reliable(now);
 #if NETBRIDGE_BLE
         if (ble_adv_req_id_ != 0) {
             netlink::Status st{};
@@ -328,13 +338,16 @@ void Bridge::handle_frame(const netlink::FrameView& f) noexcept
         break;
     case netlink::FrameType::Data:
         if (!ready_) break;
-        if (f.chan == static_cast<uint8_t>(netlink::Chan::Data)) handle_bridge_data(f.payload, f.len);
+        if (f.chan == static_cast<uint8_t>(netlink::Chan::Data)) {
+            handle_bridge_data(f.req_id, f.payload, f.len);
+        }
         break;
     case netlink::FrameType::Window:
         if (!ready_) break;
         if (f.len >= 2) {
             tx_credit_ = netlink::get_u16(f.payload);
             ++windows_;
+            if (reliable_ && f.len >= 4) note_ack(netlink::get_u16(f.payload + 2));
         }
         break;
     case netlink::FrameType::Ping:
@@ -411,7 +424,11 @@ uint32_t Bridge::phy_rate(Phy phy) const noexcept
 
 void Bridge::note_spi_hello() noexcept
 {
-    if (active_ == Phy::Spi && ready_) return;
+    if (active_ == Phy::Spi && ready_) {
+        // Peer opened a new handshake while we stayed ready: its sequence state is gone.
+        arm_reliable();
+        return;
+    }
     ESP_LOGI(kTag, "SPI Hello → lock SPI (prefer)");
     uart_hold_ms_ = 0;
     lock_phy(Phy::Spi);
@@ -426,6 +443,7 @@ void Bridge::note_uart_hello() noexcept
     if (active_ == Phy::Uart) {
         uart_hold_ms_ = 0;
         if (!ready_) enter_ready();
+        else arm_reliable();
         return;
     }
     if (uart_hold_ms_ == 0) {
@@ -481,6 +499,7 @@ void Bridge::handle_hello(const uint8_t* p, uint16_t len) noexcept
         }
         return;
     }
+    peer_features_ = hello.features;
 
     netlink::HelloAck ack{};
     ack.version    = netlink::kVersion;
@@ -513,16 +532,20 @@ void Bridge::handle_hello_ack(const uint8_t* p, uint16_t len) noexcept
         }
         return;
     }
+    peer_features_ = ack.features;
     if (phy == Phy::Spi) note_spi_hello();
     else if (phy == Phy::Uart) note_uart_hello();
 }
 
-void Bridge::handle_bridge_data(const uint8_t* p, uint16_t len) noexcept
+void Bridge::handle_bridge_data(uint16_t seq, const uint8_t* p, uint16_t len) noexcept
 {
     if (len == 0 || len > kMaxBridgeFrame) return;
 
-    ++frames_;
-    rx_bytes_ += len;
+    if (reliable_ && !reliable_rx_.is_next(seq)) {
+        // Duplicate or gap. Do not write OTA or Wi-Fi again, and do not spend credit.
+        ack_pending_ = true;
+        return;
+    }
 
     bool queued = true;
     if (ota_active_) {
@@ -534,7 +557,17 @@ void Bridge::handle_bridge_data(const uint8_t* p, uint16_t len) noexcept
     }
     // Credit means this bridge has a place for the bytes. Returning it before
     // the frame is queued lets the STM32 overrun the hold buffer.
+    // A frame that was not queued is not acknowledged either: the sender
+    // still holds it and will retransmit the same sequence.
     if (!queued) return;
+
+    ++frames_;
+    rx_bytes_ += len;
+
+    if (reliable_) {
+        reliable_rx_.accept(seq);
+        ack_pending_ = true;
+    }
 
     rx_allowance_ = static_cast<uint16_t>(rx_allowance_ > len ? rx_allowance_ - len : 0u);
     if (rx_allowance_ <= netlink::kRxWindowBytes / 2u) {
@@ -650,6 +683,7 @@ void Bridge::enter_ready() noexcept
     last_window_ms_ = now;
     tx_credit_ = netlink::kRxWindowBytes;
     rx_allowance_ = netlink::kRxWindowBytes;
+    arm_reliable();
     send_window(rx_allowance_);
     // Refresh from the radio before publishing: wifi_up_ may still be false if
     // STA_CONNECTED raced ahead of the first poll_wifi() tick.
@@ -687,8 +721,10 @@ void Bridge::reset_link(bool switch_to_default_baud) noexcept
 {
     ready_ = false;
     ++resets_;
+    disarm_reliable();
     tx_credit_ = netlink::kRxWindowBytes;
     rx_allowance_ = netlink::kRxWindowBytes;
+    window_grant_ = netlink::kRxWindowBytes;
     wifi_reported_ = !wifi_up_;
     last_hello_ms_ = 0;
 #if NETBRIDGE_BLE
@@ -785,10 +821,27 @@ void Bridge::send_hello() noexcept
 
 void Bridge::send_window(uint16_t bytes) noexcept
 {
-    uint8_t p[2];
+    window_grant_ = bytes;
+    uint8_t p[4];
     netlink::put_u16(p, bytes);
+    uint16_t n = 2;
+    if (reliable_) {
+        netlink::put_u16(p + 2, reliable_rx_.ack());
+        n = 4;
+    }
     ++windows_;
-    send_frame(netlink::FrameType::Window, netlink::Chan::Control, 0, 0, p, sizeof p);
+    if (send_frame(netlink::FrameType::Window, netlink::Chan::Control, 0, 0, p, n)) {
+        ack_pending_ = false;
+    }
+}
+
+bool Bridge::flush_ack() noexcept
+{
+    if (!reliable_ || !ready_ || !ack_pending_) return true;
+    // Repeat the last grant. Sending the remaining allowance would hand the
+    // peer credit back for frames that are still in flight.
+    send_window(window_grant_);
+    return !ack_pending_;
 }
 
 void Bridge::send_pong(uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept
@@ -823,10 +876,75 @@ bool Bridge::send_data(const uint8_t* data, uint16_t len) noexcept
 {
     if (!ready_ || !data || len == 0 || len > netlink::kMaxPayload) return false;
     if (!wait_tx_credit(len)) return false;
-    if (!send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, 0, data, len)) return false;
+    if (reliable_) {
+        const uint32_t start = now_ms();
+        while (!reliable_tx_.can_push(len)) {
+            if (!ready_) return false;
+            pump_links();
+            if (now_ms() - start >= 500u) return false;
+            vTaskDelay(pdMS_TO_TICKS(2));
+        }
+    }
+    uint16_t seq = 0;
+    if (reliable_) {
+        seq = reliable_tx_.push(data, len, now_ms());
+        if (seq == 0) return false;
+    }
+    if (!send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, seq, data, len)) {
+        if (reliable_) reliable_tx_.pop_tail();
+        return false;
+    }
     tx_credit_ = static_cast<uint16_t>(tx_credit_ - len);
     tx_bytes_ += len;
     return true;
+}
+
+void Bridge::arm_reliable() noexcept
+{
+    reliable_ = (peer_features_ & netlink::kFeatureAck) != 0;
+    ack_pending_ = false;
+    reliable_rx_.reset();
+    reliable_tx_.reset();
+    if (reliable_) ESP_LOGI(kTag, "data ack on");
+}
+
+void Bridge::disarm_reliable() noexcept
+{
+    reliable_ = false;
+    ack_pending_ = false;
+    retransmit_busy_ = false;
+    reliable_rx_.reset();
+    reliable_tx_.reset();
+}
+
+void Bridge::note_ack(uint16_t ack) noexcept
+{
+    reliable_tx_.ack(ack);
+}
+
+void Bridge::service_reliable(uint32_t now) noexcept
+{
+    if (!reliable_ || !ready_ || retransmit_busy_) return;
+    if (!reliable_tx_.due(now)) return;
+
+    retransmit_busy_ = true;
+    reliable_tx_.stamp(now);
+    const uint16_t pending = reliable_tx_.count();
+    uint16_t sent = 0;
+    for (uint16_t i = 0; i < pending; ++i) {
+        netlink::ReliableTx::View view{};
+        if (!reliable_tx_.at(i, view)) break;
+        if (!send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, view.seq,
+                        view.data, view.len)) {
+            break;
+        }
+        ++sent;
+    }
+    retransmit_busy_ = false;
+    if (sent != 0 && now - last_rtx_log_ms_ >= 1000u) {
+        last_rtx_log_ms_ = now;
+        ESP_LOGW(kTag, "retransmit %u data frames", static_cast<unsigned>(sent));
+    }
 }
 
 void Bridge::op_wifi_config(uint16_t req_id, const uint8_t* body, uint16_t len) noexcept

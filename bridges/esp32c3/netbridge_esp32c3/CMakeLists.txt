@@ -3,7 +3,7 @@
 # The bridge dual-listens on UART1 and SPI2, then locks to the host PHY
 # (SPI preferred, UART backup). Hosts remain single-PHY builds.
 
-option(NETBRIDGE_BLE "Build NimBLE host-driven GATT (FeatureBle)" ON)
+option(NETBRIDGE_BLE "Build NimBLE host-driven GATT (FeatureBle)" OFF)
 
 set(NETBRIDGE_SRCS
     "bridge.cpp"

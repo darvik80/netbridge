@@ -57,7 +57,7 @@ constexpr bool is_link_baud(uint32_t rate) noexcept
         if (rate == kBaudLadder[i]) return true;
     return false;
 }
-constexpr uint32_t kRxWindowBytes   = 8192u;  ///< Credit each side grants the peer.
+constexpr uint32_t kRxWindowBytes   = 11680u; ///< Credit each side grants the peer. Matches TCP_WND of 8*1460.
 
 /** @brief Frame kind. */
 enum class FrameType : uint8_t {
@@ -66,7 +66,9 @@ enum class FrameType : uint8_t {
     Req      = 3,   ///< Control request, req_id correlates with Resp.
     Resp     = 4,   ///< Control response: status byte followed by data.
     Data     = 5,   ///< One 802.3 frame (channel Data), or an OTA chunk.
-    Window   = 6,   ///< Credit update in bytes (u16 payload).
+                    ///< With kFeatureAck on both peers, req_id is the Data sequence (1..).
+    Window   = 6,   ///< Credit update in bytes (u16). With kFeatureAck, a second u16
+                    ///< carries the cumulative Data ACK (last in-order sequence, 0 if none).
     Evt      = 7,   ///< Unsolicited event: association, link loss.
     Ping     = 8,   ///< Heartbeat request; payload may echo a u32 token.
     Pong     = 9,   ///< Heartbeat reply, echoes Ping payload.
@@ -90,6 +92,8 @@ enum Feature : uint16_t {
     kFeatureOta    = 1u << 3,  ///< Peer accepts OTA chunks.
     kFeatureSpi    = 1u << 4,  ///< Peer runs the SPI physical link, not the UART.
     kFeatureBle    = 1u << 5,  ///< Peer implements host-driven BLE GATT (BW16 / ESP32-C3).
+    kFeatureAck    = 1u << 6,  ///< Data sequence, cumulative ACK on Window, link retransmit.
+                               ///< Active only when both peers advertise the bit.
 };
 
 /** @brief Control operation codes carried in Req/Resp on Chan::Control. */

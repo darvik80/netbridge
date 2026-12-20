@@ -61,6 +61,7 @@ static_assert(NB_FEATURE_STATS == (uint16_t)netlink::kFeatureStats, "Stats featu
 static_assert(NB_FEATURE_OTA == (uint16_t)netlink::kFeatureOta, "OTA feature bit drifted");
 static_assert(NB_FEATURE_SPI == (uint16_t)netlink::kFeatureSpi, "SPI feature bit drifted");
 static_assert(NB_FEATURE_BLE == (uint16_t)netlink::kFeatureBle, "BLE feature bit drifted");
+static_assert(NB_FEATURE_ACK == (uint16_t)netlink::kFeatureAck, "ACK feature bit drifted");
 
 static_assert(NB_OP_WIFI_CONFIG == (uint8_t)netlink::CtrlOp::WifiConfig, "WifiConfig op drifted");
 static_assert(NB_OP_WIFI_CONNECT == (uint8_t)netlink::CtrlOp::WifiConnect, "WifiConnect op drifted");

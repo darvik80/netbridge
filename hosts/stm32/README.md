@@ -29,7 +29,7 @@ lwIP callbacks.
 | --- | --- |
 | `kernel/rtos.h` (`ticks_ms`, `sleep_ms`), `kernel/net_mux.h` | its RTOS or a bare-metal shim |
 | `log.h` (`LOG_INFO`, `LOG_WARN`) | its console logger |
-| `stm32f4xx.h`, `driver/pin.h`, `driver/uart.h`, `utils/dma_rx_ring.h` | board support |
+| `stm32f4xx.h` or `stm32h743xx.h`, `driver/pin.h`, `driver/uart.h`, `utils/dma_rx_ring.h` | board support |
 | lwIP 2.2 with `NO_SYS=1`, `netif/ethernet.h` | its lwIP port |
 | `USART3_IRQHandler` → `net::NetLink::uart_isr()` (UART) | its vector table |
 | `SPI2_IRQHandler` / `DMA1_Stream4_IRQHandler` → the `NetLinkSpi` hooks (SPI) | its vector table |
@@ -55,20 +55,24 @@ UART has a rate to negotiate; an SPI line is fixed.
 | PB11 | USART3_RX, AF7 | ESP32-C3 GPIO7 (U1TXD) · BW16 PB_1 | pulled up, so the idle line stays high |
 | GND | | GND | common ground, both sides 3.3 V |
 
-Reception is a circular DMA transfer — DMA1 Stream1, Channel 4 — into an 8 KiB ring that
+Reception is a circular DMA transfer — DMA1 Stream1, Channel 4 — into a 16 KiB ring that
 is placed in `.dma_bss` because DMA1 cannot reach CCM RAM, and the ISR runs at priority
-14 so it stays above the RTOS tick and PendSV. Transmission is polled and waits for the
-transfer-complete flag, deliberately: the baud ladder rewrites `BRR`, and a byte still in
-the shifter at that moment would be garbage. TX is therefore synchronous, which is what
-makes the credit window the only flow control the link needs — there is no RTS/CTS and no
-ready line on a UART link.
+14 so it stays above the RTOS tick and PendSV. Transmission uses DMA as well: STM32H743
+DMA1 Stream2, STM32F407 DMA1 Stream3 Channel 4. `write()` returns once the frame is queued,
+and the receive ring is kept in sync while a previous frame is still leaving. A baud change
+still waits for the transfer-complete flag, because `BRR` must not change while a byte is
+in the shifter. There is no RTS/CTS and no ready line on a UART link. Flow control is the
+credit window, plus ACK retransmission when both peers advertise `Ack`.
 
 ## SPI: SPI2 as slave
 
 ![SPI link](../../docs/spi-link.svg)
 
 The bridge is the master and owns the clock, so the STM32 is the slave on SPI2 with
-hardware NSS and mode 0, 8-bit, MSB first, at a fixed 5 MHz. All four pins are AF5.
+hardware NSS and mode 0, 8-bit, MSB first. The clock is `NETLINK_SPI_CLOCK_HZ`
+(source default 5 MHz). The last SPI clock used on the STM32H743 and ESP32-C3 bench was 4 MHz. The bench is currently built for UART.
+The same SPI2 pins are used on STM32F407 and STM32H743. H743 selects DMA
+requests through DMAMUX1. All four pins are AF5.
 
 | STM32 | Signal | ESP32-C3 bridge | BW16 bridge | Direction |
 |-------|--------|-----------------|-------------|-----------|
@@ -81,7 +85,7 @@ hardware NSS and mode 0, 8-bit, MSB first, at a fixed 5 MHz. All four pins are A
 MOSI is PC3 rather than the textbook PB15 because PB15 is not routed to this board's
 header; the alternate mapping is the one the harness is wired for. Each chip-select frame
 carries 1024 bytes, moved by DMA: RX on DMA1 Stream3 Channel 0, TX on DMA1 Stream4
-Channel 0 running two circular 512-byte stages behind a 4 KiB software ring, with the
+Channel 0 running two circular stages behind a 16 KiB software ring, with the
 short tail of a chunk padded with zeroes, which the peer reads as framing delimiters.
 
 READY is an output driven by `net::TxReadyGate`, and it stays high until the ring *and*
@@ -98,7 +102,7 @@ bit/s and is flashed over its ROM bootloader instead.
 
 ### BLE (host-driven GATT)
 
-When the peer advertises `kFeatureBle` (BW16 or ESP32-C3 bridge), the same
+When the peer advertises `kFeatureBle` (BW16, or an ESP32-C3 bridge built with BLE), the same
 `CtrlOp::Ble*` surface as the ESP host is available: `ble_enable`,
 `ble_gatt_add_service` / `ble_gatt_add_char`, `ble_adv_start`, `ble_notify`,
 `ble_status`, …. Call `peer_has_ble()` after HELLO; register `set_ble_cb()` for

@@ -56,8 +56,8 @@ Select with `BW16_TRANSPORT=uart`; the STM32 must be built with
 | GND | | GND | |
 
 115200 bit/s, 8N1, fixed: this peer does not advertise the Baud feature, so
-the STM32 keeps its boot rate. RX runs from the UART interrupt into an
-8 KiB ring, so a blocking 1520-byte transmit cannot overflow the hardware
+the STM32 keeps its boot rate. RX runs from the UART interrupt into a
+16 KiB ring, so a blocking 1520-byte transmit cannot overflow the hardware
 FIFO; TX is synchronous. UART0 stays with the SDK console, and the SPI1 pins
 remain unused in this mode.
 
@@ -101,7 +101,7 @@ on this bridge.
 
 - Features advertised: Log | Stats, plus Spi (`0x0016`) on the SPI transport;
   no Baud and no Ota.
-- HELLO every 500 ms until HELLO_ACK; then WINDOW 4096 immediately.
+- HELLO every 500 ms until HELLO_ACK; then WINDOW 11680 immediately. BW16 does not set the `Ack` feature, so Data stays unsequenced.
 - A HELLO that arrives while the link is already up means the STM32 rebooted
   faster than the silence timer: the link resets its peer-scoped framing state
   and re-announces the current Wi-Fi association with EVT UP/DOWN.

@@ -6,6 +6,7 @@
 #include "netlink/net_link_codec.h"
 #include "netlink/net_link_config.h"
 #include "netlink/net_link_proto.h"
+#include "netlink/net_link_reliable.h"
 #if NETLINK_TRANSPORT_SPI
 #include "net/net_link_spi.h"
 #else
@@ -218,7 +219,8 @@ private:
     static constexpr uint16_t kFeatures =
         (Phy::kRateSwitchable ? static_cast<uint16_t>(netlink::kFeatureBaud) : 0u)
         | (NETLINK_TRANSPORT_SPI ? static_cast<uint16_t>(netlink::kFeatureSpi) : 0u)
-        | netlink::kFeatureLog | netlink::kFeatureStats | netlink::kFeatureOta;
+        | netlink::kFeatureLog | netlink::kFeatureStats | netlink::kFeatureOta
+        | netlink::kFeatureAck;
 
     static void on_frame(const netlink::FrameView& f, void* ctx) noexcept;
     void handle_frame(const netlink::FrameView& f) noexcept;
@@ -232,6 +234,11 @@ private:
     void send_window(uint16_t bytes) noexcept;
     bool flush_window() noexcept;
     void send_pong(uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept;
+    void arm_reliable() noexcept;
+    void disarm_reliable() noexcept;
+    void note_ack(uint16_t ack) noexcept;
+    void service_reliable(uint32_t now_ms) noexcept;
+    bool wait_tx_slot(uint16_t bytes) noexcept;
 
     netlink::Status request(netlink::CtrlOp op, const uint8_t* payload, uint16_t len) noexcept;
     netlink::Status request_frame(netlink::FrameType type, uint8_t op,
@@ -281,6 +288,12 @@ private:
     uint16_t               rx_outstanding_ = netlink::kRxWindowBytes;
     uint16_t               window_bytes_ = netlink::kRxWindowBytes;
     bool                   window_pending_ = false;
+    bool                   reliable_ = false;
+    bool                   ack_pending_ = false;
+    bool                   retransmit_busy_ = false;
+    uint32_t               last_rtx_log_ms_ = 0;
+    netlink::ReliableRx    reliable_rx_{};
+    netlink::ReliableTx    reliable_tx_{};
     uint32_t               credit_drops_ = 0;
     uint32_t               fifo_drops_ = 0;
 

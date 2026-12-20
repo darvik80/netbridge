@@ -68,6 +68,7 @@ void NetLink::poll() noexcept
         decoder_.feed(buf, n);
     }
     (void)flush_window();
+    service_reliable(ticks());
 
     // Console output costs ~10 ms per line here, so a burst of bad frames must
     // not turn into a burst of blocking writes that causes even more of them.
@@ -110,6 +111,7 @@ void NetLink::tick(uint32_t now_ms) noexcept
             rx_outstanding_ = netlink::kRxWindowBytes;
             send_window(rx_outstanding_);
         }
+        service_reliable(now_ms);
         return;
     }
 
@@ -147,6 +149,7 @@ void NetLink::link_lost() noexcept
     LOG_WARN("net", "netlink: peer silent for %lu ms", static_cast<unsigned long>(kSilenceMs));
     ready_ = false;
     resp_pending_ = false;
+    disarm_reliable();
     tx_credit_ = netlink::kRxWindowBytes;
     rx_outstanding_ = netlink::kRxWindowBytes;
     last_hello_ms_ = 0;
@@ -194,15 +197,21 @@ void NetLink::send_window(uint16_t bytes) noexcept
 
 bool NetLink::flush_window() noexcept
 {
-    if (!window_pending_) return true;
-    uint8_t p[2];
+    if (!window_pending_ && !(reliable_ && ack_pending_)) return true;
+    uint8_t p[4];
     netlink::put_u16(p, window_bytes_);
+    uint16_t n = 2;
+    if (reliable_) {
+        netlink::put_u16(p + 2, reliable_rx_.ack());
+        n = 4;
+    }
     // Called from the decoder, so this must not poll. A full FIFO is retried
     // from poll() after the master has clocked bytes out.
-    if (!send_frame(netlink::FrameType::Window, netlink::Chan::Control, 0, 0, p, sizeof p)) {
+    if (!send_frame(netlink::FrameType::Window, netlink::Chan::Control, 0, 0, p, n)) {
         return false;
     }
     window_pending_ = false;
+    ack_pending_ = false;
     return true;
 }
 
@@ -230,6 +239,11 @@ void NetLink::handle_frame(const netlink::FrameView& f) noexcept
         break;
     case netlink::FrameType::Data:
         if (f.chan == static_cast<uint8_t>(netlink::Chan::Data)) {
+            if (reliable_ && !reliable_rx_.is_next(f.req_id)) {
+                // Duplicate or gap: do not deliver again, and do not spend credit twice.
+                ack_pending_ = true;
+                break;
+            }
             rx_outstanding_ = static_cast<uint16_t>(rx_outstanding_ > f.len
                                                         ? rx_outstanding_ - f.len : 0u);
             if (rx_outstanding_ <= netlink::kRxWindowBytes / 2u) {
@@ -237,10 +251,17 @@ void NetLink::handle_frame(const netlink::FrameView& f) noexcept
                 send_window(rx_outstanding_);
             }
             if (sink_) sink_(f.payload, f.len, sink_ctx_);
+            if (reliable_) {
+                reliable_rx_.accept(f.req_id);
+                ack_pending_ = true;
+            }
         }
         break;
     case netlink::FrameType::Window:
-        if (f.len >= 2) tx_credit_ = netlink::get_u16(f.payload);
+        if (f.len >= 2) {
+            tx_credit_ = netlink::get_u16(f.payload);
+            if (reliable_ && f.len >= 4) note_ack(netlink::get_u16(f.payload + 2));
+        }
         break;
     case netlink::FrameType::Ping:
         send_pong(f.req_id, f.payload, f.len);
@@ -252,6 +273,7 @@ void NetLink::handle_frame(const netlink::FrameView& f) noexcept
         LOG_WARN("net", "netlink: peer requested reset");
         ready_ = false;
         resp_pending_ = false;
+        disarm_reliable();
         phy_.flush_rx();
         if (Phy::kRateSwitchable) phy_.set_baud(netlink::kDefaultBaud);
         send_hello();
@@ -305,6 +327,7 @@ void NetLink::handle_hello(const uint8_t* p, uint8_t len) noexcept
         last_ping_ms_ = ticks();
         last_window_ms_ = last_ping_ms_;
         rx_outstanding_ = netlink::kRxWindowBytes;
+        arm_reliable();
         send_window(rx_outstanding_);
         LOG_INFO("net", "netlink: peer ready (peer-initiated hello)");
     } else {
@@ -313,6 +336,7 @@ void NetLink::handle_hello(const uint8_t* p, uint8_t len) noexcept
         // Wi-Fi association here: C3 may also emit Hellos while recovering from
         // a half-open UART link, and dropping associated_ strands DHCP/static IP.
         peer_restarted_ = 1;
+        arm_reliable();
     }
 }
 
@@ -342,6 +366,7 @@ void NetLink::handle_hello_ack(const uint8_t* p, uint8_t len) noexcept
         last_ping_ms_ = ticks();
         last_window_ms_ = last_ping_ms_;
         rx_outstanding_ = netlink::kRxWindowBytes;
+        arm_reliable();
         send_window(rx_outstanding_);
         LOG_INFO("net", "netlink: C3 fw %u.%u.%u, peer ready",
                  static_cast<unsigned>(ack.fw_major), static_cast<unsigned>(ack.fw_minor),
@@ -469,6 +494,18 @@ bool NetLink::wait_tx_credit(uint16_t bytes) noexcept
     return true;
 }
 
+bool NetLink::wait_tx_slot(uint16_t bytes) noexcept
+{
+    const uint32_t start = ticks();
+    while (!reliable_tx_.can_push(bytes)) {
+        if (!ready_) return false;
+        poll();
+        pump_once();
+        if (ticks() - start >= 500u) return false;
+    }
+    return true;
+}
+
 bool NetLink::send_data(const uint8_t* frame, uint32_t len) noexcept
 {
     if (!ready_ || !frame || len == 0 || len > netlink::kMaxPayload) return false;
@@ -476,14 +513,28 @@ bool NetLink::send_data(const uint8_t* frame, uint32_t len) noexcept
         ++credit_drops_;
         return false;
     }
+    if (reliable_ && !wait_tx_slot(static_cast<uint16_t>(len))) {
+        ++credit_drops_;
+        return false;
+    }
     tx_credit_ = static_cast<uint16_t>(tx_credit_ - len);
+    uint16_t seq = 0;
+    if (reliable_) {
+        seq = reliable_tx_.push(frame, static_cast<uint16_t>(len), ticks());
+        if (seq == 0) {
+            tx_credit_ = static_cast<uint16_t>(tx_credit_ + len);
+            ++credit_drops_;
+            return false;
+        }
+    }
     // The slave TX FIFO can be full while the master is still clocking earlier
     // frames. Wait for space instead of dropping the Ethernet frame: lwIP treats
     // that drop as a hard link error and the HTTP sender closes the socket.
     const uint32_t fifo_start = ticks();
-    while (!send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, 0,
+    while (!send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, seq,
                        frame, static_cast<uint16_t>(len))) {
         if (!ready_ || ticks() - fifo_start >= 500u) {
+            if (reliable_) reliable_tx_.pop_tail();
             tx_credit_ = static_cast<uint16_t>(tx_credit_ + len);
             ++fifo_drops_;
             return false;
@@ -492,6 +543,55 @@ bool NetLink::send_data(const uint8_t* frame, uint32_t len) noexcept
         pump_once();
     }
     return true;
+}
+
+void NetLink::arm_reliable() noexcept
+{
+    reliable_ = (peer_features_ & netlink::kFeatureAck) != 0;
+    ack_pending_ = false;
+    reliable_rx_.reset();
+    reliable_tx_.reset();
+}
+
+void NetLink::disarm_reliable() noexcept
+{
+    reliable_ = false;
+    ack_pending_ = false;
+    retransmit_busy_ = false;
+    reliable_rx_.reset();
+    reliable_tx_.reset();
+}
+
+void NetLink::note_ack(uint16_t ack) noexcept
+{
+    reliable_tx_.ack(ack);
+}
+
+void NetLink::service_reliable(uint32_t now_ms) noexcept
+{
+    if (!reliable_ || !ready_ || retransmit_busy_) return;
+    if (!reliable_tx_.due(now_ms)) return;
+
+    retransmit_busy_ = true;
+    reliable_tx_.stamp(now_ms);
+    const uint16_t pending = reliable_tx_.count();
+    uint16_t sent = 0;
+    // send_frame copies the payload before it returns and does not poll, so the
+    // ring pointer from at() stays valid for this pass. ACKs are handled later.
+    for (uint16_t i = 0; i < pending; ++i) {
+        netlink::ReliableTx::View view{};
+        if (!reliable_tx_.at(i, view)) break;
+        if (!send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, view.seq,
+                        view.data, view.len)) {
+            break;
+        }
+        ++sent;
+    }
+    retransmit_busy_ = false;
+    if (sent != 0 && now_ms - last_rtx_log_ms_ >= kErrLogPeriodMs) {
+        last_rtx_log_ms_ = now_ms;
+        LOG_WARN("net", "netlink: retransmit %u data frames", static_cast<unsigned>(sent));
+    }
 }
 
 netlink::Status NetLink::request(netlink::CtrlOp op, const uint8_t* payload, uint16_t len) noexcept
@@ -796,6 +896,7 @@ void NetLink::demote_baud() noexcept
 
     ready_ = false;
     resp_pending_ = false;
+    disarm_reliable();
     phy_.flush_rx();
     phy_.set_baud(netlink::kDefaultBaud);
     last_hello_ms_ = 0;
@@ -813,6 +914,7 @@ NetLink::BaudSwitch NetLink::switch_baud(uint32_t rate, uint32_t handshake_ms) n
     kernel::rtos::sleep_ms(10);
     ready_ = false;
     resp_pending_ = false;
+    disarm_reliable();
     phy_.flush_rx();
     phy_.set_baud(rate);
     last_hello_ms_ = 0;
@@ -873,6 +975,7 @@ bool NetLink::recover_default() noexcept
 {
     ready_ = false;
     resp_pending_ = false;
+    disarm_reliable();
     phy_.flush_rx();
     phy_.set_baud(netlink::kDefaultBaud);
     last_hello_ms_ = 0;
