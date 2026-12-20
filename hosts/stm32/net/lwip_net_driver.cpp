@@ -13,6 +13,7 @@
 #include "net/dns_resolve_policy.h"
 #include "net/net_if_select.h"
 #include "netif/ethernet.h"
+#include "chip.h"
 
 namespace net {
 
@@ -20,8 +21,21 @@ namespace {
 
 LwipNetDriver* g_driver = nullptr;
 
+// tcp_output() calls linkoutput, and send_data() polls SPI while it waits for
+// credit. A poll that delivered a TCP ACK would re-enter tcp_input() from
+// inside tcp_output(). lwIP is not re-entrant: the outer output then stops
+// with segments left on unsent and snd_buf at 0. Hold data frames until the
+// link transmit returns, and feed them afterwards.
+constexpr uint8_t  kDeferCap   = 24;
+constexpr uint16_t kDeferFrame = 1520;
+uint8_t  g_defer_buf[kDeferCap][kDeferFrame];
+uint16_t g_defer_len[kDeferCap];
+uint8_t  g_defer_head  = 0;
+uint8_t  g_defer_count = 0;
+uint8_t  g_tx_depth    = 0;
+
 constexpr uint32_t kConnectTimeoutMs = 10000u;
-constexpr uint32_t kSendTimeoutMs    = 5000u;
+constexpr uint32_t kSendTimeoutMs    = 20000u;
 constexpr uint32_t kStatsPeriodMs    = 5000u;
 constexpr uint32_t kWifiRetryMs      = 5000u;
 // After a baud switch the link must stay clean this long before the tier counts
@@ -79,15 +93,53 @@ LwipNetDriver& lwip_driver() noexcept
 void LwipNetDriver::s_pump(void* ctx) noexcept
 {
     auto* d = static_cast<LwipNetDriver*>(ctx);
-    sys_check_timeouts();
+    // send_data() calls this while tcp_output() is on the stack. A timer
+    // here can retransmit and call tcp_output() again, which leaves snd_nxt
+    // ahead of a hole on the unsent queue.
+    if (g_tx_depth == 0) sys_check_timeouts();
     (void)d;
 }
 
 void LwipNetDriver::s_data_in(const uint8_t* frame, uint32_t len, void* ctx) noexcept
 {
     auto* d = static_cast<LwipNetDriver*>(ctx);
+    if (!d || !frame || len == 0) return;
+    if (g_tx_depth != 0) {
+        if (len > kDeferFrame || g_defer_count >= kDeferCap) {
+            LOG_WARN("net", "deferred RX full, drop len %u", static_cast<unsigned>(len));
+            return;
+        }
+        const uint8_t slot = static_cast<uint8_t>((g_defer_head + g_defer_count) % kDeferCap);
+        std::memcpy(g_defer_buf[slot], frame, len);
+        g_defer_len[slot] = static_cast<uint16_t>(len);
+        ++g_defer_count;
+        return;
+    }
     if (wifi_netif_input(&d->wl0_, frame, len) == ERR_MEM) {
         LOG_WARN("net", "lwIP pbuf pool exhausted on RX");
+    }
+}
+
+void LwipNetDriver::begin_link_tx() noexcept
+{
+    if (g_tx_depth != 0xFFu) ++g_tx_depth;
+}
+
+void LwipNetDriver::end_link_tx() noexcept
+{
+    if (g_tx_depth != 0) --g_tx_depth;
+}
+
+void LwipNetDriver::flush_deferred_rx() noexcept
+{
+    while (g_tx_depth == 0 && g_defer_count != 0) {
+        const uint8_t slot = g_defer_head;
+        const uint16_t len = g_defer_len[slot];
+        g_defer_head = static_cast<uint8_t>((g_defer_head + 1u) % kDeferCap);
+        --g_defer_count;
+        if (wifi_netif_input(&wl0_, g_defer_buf[slot], len) == ERR_MEM) {
+            LOG_WARN("net", "lwIP pbuf pool exhausted on deferred RX");
+        }
     }
 }
 
@@ -111,15 +163,34 @@ void LwipNetDriver::on_wifi(bool up) noexcept
         }
     } else {
         netlink_.poll();
+        flush_deferred_rx();
+    }
+}
+
+void LwipNetDriver::sync_wifi_link() noexcept
+{
+    if (associated_ == netif_is_link_up(&wl0_))
+        return;
+    if (associated_) {
+        // A send can sit in tcp_output while the SPI peer recovers. The main
+        // loop is blocked in that send, so the netif has to come back here or
+        // every retry fails with ERR_RTE until the send timeout closes HTTP.
+        netif_set_link_up(&wl0_);
+        LOG_INFO("net", "wl0 link up");
+    } else {
+        netif_set_link_down(&wl0_);
+        LOG_WARN("net", "wl0 link down");
     }
 }
 
 void LwipNetDriver::pump_all() noexcept
 {
     netlink_.poll();
+    flush_deferred_rx();
     // Long operations (DNS, connect, stalled sends) run here instead of the
     // main loop pass, so the heartbeats must carry on or the peer drops us.
     netlink_.tick(ticks());
+    sync_wifi_link();
     sys_check_timeouts();
 }
 
@@ -455,7 +526,14 @@ err_t LwipNetDriver::s_tcp_recv(void* arg, tcp_pcb* pcb, pbuf* p, err_t err) noe
         tcp_arg(pcb, nullptr);
         tcp_recv(pcb, nullptr);
         tcp_err(pcb, nullptr);
-        tcp_close(pcb);
+        // A failed close leaves the unacked segment allocated. Those copies
+        // stay in the lwIP heap after the PCB is gone, and the next stream
+        // write then fails with ERR_MEM.
+        if (pcb->unacked != nullptr || pcb->unsent != nullptr) {
+            tcp_abort(pcb);
+        } else if (tcp_close(pcb) != ERR_OK) {
+            tcp_abort(pcb);
+        }
         return ERR_OK;
     }
     if (err != ERR_OK) {
@@ -512,31 +590,64 @@ bool LwipNetDriver::tcp_send_all(uint8_t id, const uint8_t* data, uint32_t len) 
     tcp_pcb* pcb = slots_[id].tcp;
     if (!pcb) return false;
 
+    // tcp_write copies into the 32 KiB lwIP heap. tcp_sndbuf keeps the copies
+    // inside TCP_SND_BUF, about 8 MSS. Queue the next MSS as soon as that
+    // window has room. Waiting for each ACK leaves one segment in flight and
+    // the peer then delays the ACK.
     uint32_t off = 0;
-    const uint32_t start = ticks();
+    uint32_t last_progress = ticks();
+    u32_t last_ack = pcb->lastack;
+
+    auto alive = [&]() noexcept -> bool {
+        return id < kMaxSockets && slots_[id].used && slots_[id].tcp == pcb;
+    };
+    auto note_ack = [&]() noexcept {
+        if (!alive()) return;
+        if (pcb->lastack != last_ack) {
+            last_ack = pcb->lastack;
+            last_progress = ticks();
+        }
+    };
+    auto stalled = [&]() noexcept -> bool {
+        return ticks() - last_progress >= kSendTimeoutMs;
+    };
+    auto pump_wait = [&]() noexcept {
+        pump_all();
+        note_ack();
+        IWDG->KR = 0xAAAAu;
+        kernel::rtos::sleep_ms(2);
+    };
+
     while (off < len) {
+        if (!alive()) return false;
+
         const uint32_t space = tcp_sndbuf(pcb);
         if (space == 0) {
-            tcp_output(pcb);
-            pump_all();
-            if (ticks() - start >= kSendTimeoutMs) {
+            (void)tcp_output(pcb);
+            pump_wait();
+            if (!alive()) return false;
+            if (stalled()) {
                 LOG_WARN("net", "TCP send timeout on socket %u", static_cast<unsigned>(id));
                 return false;
             }
-            kernel::rtos::sleep_ms(5);
             continue;
         }
 
         uint32_t chunk = len - off;
         if (chunk > space) chunk = space;
-        if (chunk > 0xFFFFu) chunk = 0xFFFFu;
+        if (chunk > TCP_MSS) chunk = TCP_MSS;
 
         const err_t e = tcp_write(pcb, data + off, static_cast<u16_t>(chunk), TCP_WRITE_FLAG_COPY);
         if (e == ERR_MEM) {
-            tcp_output(pcb);
-            pump_all();
-            if (ticks() - start >= kSendTimeoutMs) return false;
-            kernel::rtos::sleep_ms(5);
+            (void)tcp_output(pcb);
+            pump_wait();
+            if (!alive()) return false;
+            if (stalled()) {
+                LOG_WARN("net", "TCP send timeout on socket %u (sndbuf %u credit %u)",
+                         static_cast<unsigned>(id), static_cast<unsigned>(tcp_sndbuf(pcb)),
+                         static_cast<unsigned>(netlink_.tx_credit()));
+                return false;
+            }
             continue;
         }
         if (e != ERR_OK) {
@@ -544,15 +655,52 @@ bool LwipNetDriver::tcp_send_all(uint8_t id, const uint8_t* data, uint32_t len) 
                      static_cast<unsigned>(id));
             return false;
         }
+
+        const err_t oe = tcp_output(pcb);
+        if (oe != ERR_OK && oe != ERR_MEM && oe != ERR_IF && oe != ERR_BUF && oe != ERR_RTE) {
+            LOG_WARN("net", "tcp_output %d on socket %u", static_cast<int>(oe),
+                     static_cast<unsigned>(id));
+            return false;
+        }
+        // ACKs that arrived during tcp_output stay deferred until this returns.
+        // Feeding them now frees sndbuf before the defer queue fills and drops.
+        flush_deferred_rx();
         off += chunk;
+        last_progress = ticks();
     }
 
-    const err_t oe = tcp_output(pcb);
-    if (oe != ERR_OK) {
-        LOG_WARN("net", "tcp_output %d on socket %u (sndbuf %u)", static_cast<int>(oe),
-                 static_cast<unsigned>(id), static_cast<unsigned>(tcp_sndbuf(pcb)));
+    (void)tcp_output(pcb);
+    flush_deferred_rx();
+    return true;
+}
+
+bool LwipNetDriver::tcp_drain(uint8_t id, tcp_pcb* pcb) noexcept
+{
+    if (!pcb) return false;
+
+    uint32_t last_progress = ticks();
+    u32_t last_ack = pcb->lastack;
+
+    for (;;) {
+        if (id >= kMaxSockets || !slots_[id].used || slots_[id].tcp != pcb) return false;
+        if (pcb->unsent == nullptr && pcb->unacked == nullptr) return true;
+
+        (void)tcp_output(pcb);
+        pump_all();
+        if (id >= kMaxSockets || !slots_[id].used || slots_[id].tcp != pcb) return false;
+        if (pcb->lastack != last_ack) {
+            last_ack = pcb->lastack;
+            last_progress = ticks();
+        }
+        IWDG->KR = 0xAAAAu;
+        if (ticks() - last_progress >= kSendTimeoutMs) {
+            LOG_WARN("net", "TCP drain timeout on socket %u (sndbuf %u credit %u)",
+                     static_cast<unsigned>(id), static_cast<unsigned>(tcp_sndbuf(pcb)),
+                     static_cast<unsigned>(netlink_.tx_credit()));
+            return false;
+        }
+        kernel::rtos::sleep_ms(2);
     }
-    return oe == ERR_OK;
 }
 
 //------------------------------------------------------------------------------
@@ -569,8 +717,12 @@ bool LwipNetDriver::run_cmd(Cmd& c) noexcept
     net_wake_.signal();
 
     while (!c.done) {
+        // The caller is the app thread, blocked here instead of its loop, so a
+        // long socket command would otherwise miss the 8 s IWDG window.
+        IWDG->KR = 0xAAAAu;
         cmd_done_.wait(50);
     }
+    IWDG->KR = 0xAAAAu;
     const bool ok = c.ok;
     cmd_mutex_.unlock();
     return ok;
@@ -690,10 +842,20 @@ void LwipNetDriver::cmd_close(uint8_t id) noexcept
     if (id >= kMaxSockets || !slots_[id].used) return;
     Slot& s = slots_[id];
     if (s.tcp) {
-        tcp_arg(s.tcp, nullptr);
-        tcp_recv(s.tcp, nullptr);
-        tcp_err(s.tcp, nullptr);
-        tcp_close(s.tcp);
+        tcp_pcb* pcb = s.tcp;
+        // HTTP closes right after the last queued byte. Drain first so the
+        // close does not abort segments that are still waiting for an ACK.
+        if (!tcp_drain(id, pcb)) {
+            if (slots_[id].used && slots_[id].tcp == pcb) tcp_abort(pcb);
+        } else {
+            tcp_arg(pcb, nullptr);
+            tcp_recv(pcb, nullptr);
+            tcp_err(pcb, nullptr);
+            if (tcp_close(pcb) != ERR_OK) {
+                tcp_abort(pcb);
+            }
+        }
+        s.tcp = nullptr;
     }
     if (s.udp) {
         udp_remove(s.udp);
@@ -738,7 +900,16 @@ int32_t LwipNetDriver::send(uint8_t id, const uint8_t* data, uint32_t len) noexc
     c.id      = id;
     c.tx_data = data;
     c.tx_len  = len;
-    return run_cmd(c) ? static_cast<int32_t>(len) : -1;
+#if defined(STM32H743xx)
+    volatile uint32_t* crumb = reinterpret_cast<volatile uint32_t*>(0x38800040u);
+    crumb[3] = 13u;
+    crumb[4] = len;
+#endif
+    const bool ok = run_cmd(c);
+#if defined(STM32H743xx)
+    crumb[3] = 14u;
+#endif
+    return ok ? static_cast<int32_t>(len) : -1;
 }
 
 void LwipNetDriver::close(uint8_t id) noexcept
@@ -938,7 +1109,9 @@ void LwipNetDriver::run()
     LOG_INFO("net", "lwIP 2.2 raw API, eth0 stub + wl0 bridge");
 
     for (;;) {
+        IWDG->KR = 0xAAAAu;
         netlink_.poll();
+        flush_deferred_rx();
 
         // Timestamp after poll: a frame handled there advances last_rx, and a
         // stale now would make the silence subtraction wrap around.
@@ -946,21 +1119,16 @@ void LwipNetDriver::run()
         netlink_.tick(now);
         if (pending_cmd_) process_cmd();
 
-        if (associated_ != netif_is_link_up(&wl0_)) {
-            if (associated_) {
-                netif_set_link_up(&wl0_);
-                // Each association carries a fresh C3 station address (applied
-                // in on_wifi), so the DHCP client starts over with it.
-                if (dhcp_started_) {
-                    dhcp_release_and_stop(&wl0_);
-                    dhcp_started_ = false;
-                }
-                dhcp_started_ = dhcp_start(&wl0_) == ERR_OK;
-                LOG_INFO("net", "wl0 link up");
-            } else {
-                netif_set_link_down(&wl0_);
-                LOG_WARN("net", "wl0 link down");
+        const bool link_was_up = netif_is_link_up(&wl0_);
+        sync_wifi_link();
+        if (!link_was_up && associated_) {
+            // Each association carries a fresh C3 station address (applied
+            // in on_wifi), so the DHCP client starts over with it.
+            if (dhcp_started_) {
+                dhcp_release_and_stop(&wl0_);
+                dhcp_started_ = false;
             }
+            dhcp_started_ = dhcp_start(&wl0_) == ERR_OK;
         }
 
         if (netlink_.ready() && (!link_was_ready_ || netlink_.take_peer_restart())) {
@@ -1060,7 +1228,9 @@ void LwipNetDriver::run()
         update_status();
         update_default_netif();
 
-        net_wake_.wait(5);
+        // SPI RX has no interrupt into this thread. A 5 ms sleep leaves ACKs
+        // and Window frames sitting in the DMA ring.
+        net_wake_.wait(1);
     }
 }
 

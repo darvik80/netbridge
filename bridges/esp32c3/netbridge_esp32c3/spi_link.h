@@ -58,6 +58,9 @@ public:
     /** @brief true while new transfers are allowed. */
     bool enabled() const noexcept { return enabled_; }
 
+    /** @brief true while a DMA chunk is still on the wire. */
+    bool busy() const noexcept { return outstanding_ != 0; }
+
     /** @brief Collect completed transfers, publish RX, refill and requeue TX. */
     void poll() noexcept;
 
@@ -79,7 +82,7 @@ public:
 private:
     static constexpr int    kSlots = 4;
     static constexpr size_t kChunk = 1024;
-    static constexpr size_t kRing  = 8192;
+    static constexpr size_t kRing  = 16384;
     static constexpr size_t kMask  = kRing - 1;
 
     /** @brief Clock one chunk at this interval when otherwise idle. */
@@ -88,6 +91,8 @@ private:
     void service(spi_transaction_t* t) noexcept;
     void pump(uint32_t now) noexcept;
     bool queue_one() noexcept;
+    /** @brief Bytes the RX ring can still accept, including chunks already on the wire. */
+    uint32_t rx_room() const noexcept;
 
     spi_device_handle_t dev_ = nullptr;
     uint32_t sck_hz_ = 0;

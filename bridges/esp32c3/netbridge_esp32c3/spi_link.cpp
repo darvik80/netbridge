@@ -100,14 +100,16 @@ void SpiLink::service(spi_transaction_t* t) noexcept
     if (idx >= static_cast<uintptr_t>(kSlots)) return;
     const uint8_t* const rx = rx_buf_[idx];
 
-    // Publish the received stream; drop the oldest bytes when the consumer
-    // falls behind, so the transfer engine never stalls.
+    // queue_one() refuses a transfer unless the ring can hold every in-flight
+    // chunk. Dropping here would tear a TCP segment and the sender would sit
+    // on the 3 s retransmission timeout.
     {
         const uint32_t used = rx_head_ - rx_tail_;
         if (kRing - used < kChunk) {
-            const uint32_t drop = kChunk - (kRing - used);
-            rx_tail_ += drop;
-            rx_dropped_ += drop;
+            rx_dropped_ += kChunk;
+            busy_[idx] = false;
+            if (outstanding_ != 0) --outstanding_;
+            return;
         }
         for (size_t i = 0; i < kChunk; ++i) {
             rx_ring_[(rx_head_ + i) & kMask] = rx[i];
@@ -119,18 +121,28 @@ void SpiLink::service(spi_transaction_t* t) noexcept
     if (outstanding_ != 0) --outstanding_;
 }
 
+uint32_t SpiLink::rx_room() const noexcept
+{
+    const uint32_t used = rx_head_ - rx_tail_;
+    const uint32_t inflight = outstanding_ * static_cast<uint32_t>(kChunk);
+    if (used + inflight >= kRing) return 0;
+    return kRing - used - inflight;
+}
+
 void SpiLink::pump(uint32_t now) noexcept
 {
     const bool ready = gpio_get_level(static_cast<gpio_num_t>(kReadyPin)) != 0;
     const bool tx_pending = tx_head_ != tx_tail_;
 
     if (ready || tx_pending) {
-        while (outstanding_ < kSlots && queue_one())
+        // Leave the slave paused while the ring cannot take another chunk.
+        // Clocking anyway overwrites unread bytes.
+        while (outstanding_ < kSlots && rx_room() >= kChunk && queue_one())
             ;
         return;
     }
 
-    if (outstanding_ == 0 && (now - last_probe_ms_) >= kProbeMs) {
+    if (outstanding_ == 0 && rx_room() >= kChunk && (now - last_probe_ms_) >= kProbeMs) {
         last_probe_ms_ = now;
         (void)queue_one();
     }

@@ -41,6 +41,10 @@ if(NETLINK_TRANSPORT STREQUAL "spi")
   target_sources(netbridge_stm32 INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/net/net_link_spi.cpp)
   target_compile_definitions(netbridge_stm32 INTERFACE NETLINK_TRANSPORT_SPI=1)
+  set(NETLINK_SPI_CLOCK_HZ "5000000" CACHE STRING
+      "SPI SCK Hz; must match the bridge NETLINK_SPI_CLOCK_HZ")
+  target_compile_definitions(netbridge_stm32 INTERFACE
+    NETLINK_SPI_CLOCK_HZ=${NETLINK_SPI_CLOCK_HZ})
 else()
   target_sources(netbridge_stm32 INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/net/net_link_uart.cpp)

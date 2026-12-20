@@ -85,6 +85,11 @@ public:
     /** @brief Ask the C3 to drop the association. */
     bool wifi_disconnect() noexcept;
 
+    /** @brief Hold inbound data frames while linkoutput is inside send_data(). */
+    void begin_link_tx() noexcept;
+    void end_link_tx() noexcept;
+    void flush_deferred_rx() noexcept;
+
     //--- kernel::NetDriver control surface ---
     bool ctl_status(KernelNetCtlStatus& out) noexcept override;
     bool ctl_peer_mem(KernelPeerMem& out) noexcept override;
@@ -162,10 +167,12 @@ private:
 
     //--- lwIP helpers (net thread) ---
     void pump_all() noexcept;
+    void sync_wifi_link() noexcept;
     bool resolve(const char* host, ip_addr_t& out) noexcept;
     bool tcp_open(uint8_t id, const char* host, uint16_t port) noexcept;
     bool udp_open(uint8_t id, const char* host, uint16_t port) noexcept;
     bool tcp_send_all(uint8_t id, const uint8_t* data, uint32_t len) noexcept;
+    bool tcp_drain(uint8_t id, tcp_pcb* pcb) noexcept;
     int  alloc_inbound_id() noexcept;
     void free_slot(uint8_t id) noexcept;
     void tcp_error(uint8_t id, int err) noexcept;

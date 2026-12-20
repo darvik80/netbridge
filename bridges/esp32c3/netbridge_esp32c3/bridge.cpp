@@ -82,7 +82,10 @@ void Bridge::init(WifiSta* wifi) noexcept
         timers(now);
         drain_logs();
 
-        vTaskDelay(pdMS_TO_TICKS(2));
+        // While SPI is clocking or Wi-Fi still owes a retry, poll every 1 ms.
+        // The old 2 ms pause left READY high and the credit window empty.
+        const bool hot = wifi_hold_n_ != 0 || spi_.busy();
+        vTaskDelay(pdMS_TO_TICKS(hot ? 1 : 2));
     }
 }
 
@@ -120,10 +123,37 @@ void Bridge::log_line(const char* text, size_t len) noexcept
                static_cast<uint16_t>(len + 1));
 }
 
+bool Bridge::flush_wifi_pending() noexcept
+{
+    while (wifi_hold_n_ != 0) {
+        if (esp_wifi_internal_tx(WIFI_IF_STA, wifi_hold_[0], wifi_hold_len_[0]) != ESP_OK) return false;
+        for (uint8_t i = 1; i < wifi_hold_n_; ++i) {
+            std::memcpy(wifi_hold_[i - 1], wifi_hold_[i], wifi_hold_len_[i]);
+            wifi_hold_len_[i - 1] = wifi_hold_len_[i];
+        }
+        --wifi_hold_n_;
+    }
+    return true;
+}
+
+bool Bridge::hold_wifi_frame(const uint8_t* p, uint16_t len) noexcept
+{
+    if (!p || len == 0 || len > kMaxBridgeFrame || wifi_hold_n_ >= kWifiHold) return false;
+    std::memcpy(wifi_hold_[wifi_hold_n_], p, len);
+    wifi_hold_len_[wifi_hold_n_] = len;
+    ++wifi_hold_n_;
+    return true;
+}
+
 void Bridge::pump_links() noexcept
 {
     // Always drain SPI DMA completions; queueing only happens while enabled.
     spi_.poll();
+    // A refused Wi-Fi frame stays in the hold queue. Keep reading SPI while
+    // that queue has room: stopping the read fills the ring, the master stops
+    // clocking, and TCP ACKs toward the STM32 can no longer cross the wire.
+    (void)flush_wifi_pending();
+    if (wifi_hold_n_ >= kWifiHold) return;
 
     const bool listen = (active_ == Phy::None);
     const bool take_spi  = listen || active_ == Phy::Spi;
@@ -160,6 +190,8 @@ void Bridge::pump_links() noexcept
         }
     }
     feeding_ = Phy::None;
+    // Bytes just freed ring space. Clock again in this same pass.
+    spi_.poll();
 }
 
 void Bridge::drain_wifi_rx() noexcept
@@ -167,7 +199,12 @@ void Bridge::drain_wifi_rx() noexcept
     uint8_t idx = 0;
     while (xQueueReceive(ready_q_, &idx, 0) == pdTRUE) {
         const PoolSlot& slot = pool_[idx];
-        (void)send_data(slot.data, slot.len);
+        // A failed SPI write used to free the slot anyway. That dropped the
+        // TCP ACK and left the STM32 send window closed until the client gave up.
+        if (!send_data(slot.data, slot.len)) {
+            (void)xQueueSendToFront(ready_q_, &idx, 0);
+            break;
+        }
         xQueueSend(free_q_, &idx, 0);
     }
 }
@@ -224,7 +261,11 @@ void Bridge::timers(uint32_t now) noexcept
             netlink::put_u32(token, last_ping_token_);
             send_frame(netlink::FrameType::Ping, netlink::Chan::Control, 0, 0, token, 4);
         }
-        if (now - last_window_ms_ >= kWindowRefreshMs) {
+        // A full re-grant while frames are still arriving adds credit on top of
+        // bytes the ring has not consumed. Refresh only after the peer has gone
+        // quiet, which is when a lost Window frame would otherwise stall it.
+        if (now - last_rx_ms_ >= kWindowRefreshMs &&
+            now - last_window_ms_ >= kWindowRefreshMs) {
             last_window_ms_ = now;
             rx_allowance_ = netlink::kRxWindowBytes;
             send_window(rx_allowance_);
@@ -482,17 +523,24 @@ void Bridge::handle_bridge_data(const uint8_t* p, uint16_t len) noexcept
 
     ++frames_;
     rx_bytes_ += len;
+
+    bool queued = true;
+    if (ota_active_) {
+        ota_write(p, len);
+    } else if (!flush_wifi_pending() ||
+               esp_wifi_internal_tx(WIFI_IF_STA, const_cast<uint8_t*>(p), len) != ESP_OK) {
+        queued = hold_wifi_frame(p, len);
+        if (!queued) ++wifi_drops_;
+    }
+    // Credit means this bridge has a place for the bytes. Returning it before
+    // the frame is queued lets the STM32 overrun the hold buffer.
+    if (!queued) return;
+
     rx_allowance_ = static_cast<uint16_t>(rx_allowance_ > len ? rx_allowance_ - len : 0u);
     if (rx_allowance_ <= netlink::kRxWindowBytes / 2u) {
         rx_allowance_ = netlink::kRxWindowBytes;
         send_window(rx_allowance_);
     }
-
-    if (ota_active_) {
-        ota_write(p, len);
-        return;
-    }
-    if (esp_wifi_internal_tx(WIFI_IF_STA, const_cast<uint8_t*>(p), len) != ESP_OK) ++wifi_drops_;
 }
 
 void Bridge::handle_req(const netlink::FrameView& f) noexcept
@@ -697,8 +745,16 @@ bool Bridge::send_frame(netlink::FrameType type, netlink::Chan chan, uint8_t fla
     const size_t n = netlink::encode_frame(type, static_cast<uint8_t>(chan), flags, req_id,
                                            payload, len, tx_buf_, sizeof tx_buf_);
     if (n == 0) return false;
-    if (phy == Phy::Spi) return spi_.write(tx_buf_, n);
-    return uart_.write(tx_buf_, n);
+    if (phy == Phy::Uart) return uart_.write(tx_buf_, n);
+
+    // A Stats reply or Window that misses a full TX ring is never retried by
+    // the caller. The STM32 then waits out the 3 s request timeout.
+    const uint32_t start = now_ms();
+    while (!spi_.write(tx_buf_, n)) {
+        spi_.poll();
+        if (now_ms() - start >= 50u) return false;
+    }
+    return true;
 }
 
 void Bridge::send_hello_on(Phy phy) noexcept
@@ -767,9 +823,10 @@ bool Bridge::send_data(const uint8_t* data, uint16_t len) noexcept
 {
     if (!ready_ || !data || len == 0 || len > netlink::kMaxPayload) return false;
     if (!wait_tx_credit(len)) return false;
+    if (!send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, 0, data, len)) return false;
     tx_credit_ = static_cast<uint16_t>(tx_credit_ - len);
     tx_bytes_ += len;
-    return send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, 0, data, len);
+    return true;
 }
 
 void Bridge::op_wifi_config(uint16_t req_id, const uint8_t* body, uint16_t len) noexcept

@@ -63,7 +63,7 @@ public:
     uint32_t errors() const noexcept { return drops_; }
 
 private:
-    static constexpr size_t   kRingSize = 8192u;
+    static constexpr size_t   kRingSize = 16384u;
     static constexpr uint32_t kRingMask = kRingSize - 1u;
 
     static void irq_entry(uint32_t id, SerialIrq event);

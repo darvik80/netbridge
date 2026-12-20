@@ -32,7 +32,7 @@ class Bw16Spi {
 public:
     static constexpr uint32_t kSckHz   = netlink::kSpiClockHz;
     static constexpr size_t   kChunk   = 1024u;
-    static constexpr size_t   kRing    = 8192u;
+    static constexpr size_t   kRing    = 16384u;
     static constexpr uint32_t kProbeMs = 500u;
 
     /** @brief Transport name and rate for the boot log. */

@@ -51,6 +51,11 @@ void NetLink::pump_once() noexcept
 
 void NetLink::poll() noexcept
 {
+#if defined(STM32H743xx)
+    IWDG1->KR = 0xAAAAu;
+#else
+    IWDG->KR = 0xAAAAu;
+#endif
     phy_.poll_rx();
     for (;;) {
         uint8_t buf[128];
@@ -62,6 +67,7 @@ void NetLink::poll() noexcept
         if (n == 0) break;
         decoder_.feed(buf, n);
     }
+    (void)flush_window();
 
     // Console output costs ~10 ms per line here, so a burst of bad frames must
     // not turn into a burst of blocking writes that causes even more of them.
@@ -98,7 +104,8 @@ void NetLink::tick(uint32_t now_ms) noexcept
             netlink::put_u32(token, now_ms);
             send_frame(netlink::FrameType::Ping, netlink::Chan::Control, 0, 0, token, 4);
         }
-        if (now_ms - last_window_ms_ >= kWindowRefreshMs) {
+        if (now_ms - last_rx_ms_ >= kWindowRefreshMs &&
+            now_ms - last_window_ms_ >= kWindowRefreshMs) {
             last_window_ms_ = now_ms;
             rx_outstanding_ = netlink::kRxWindowBytes;
             send_window(rx_outstanding_);
@@ -180,9 +187,23 @@ void NetLink::send_hello() noexcept
 
 void NetLink::send_window(uint16_t bytes) noexcept
 {
+    window_bytes_ = bytes;
+    window_pending_ = true;
+    (void)flush_window();
+}
+
+bool NetLink::flush_window() noexcept
+{
+    if (!window_pending_) return true;
     uint8_t p[2];
-    netlink::put_u16(p, bytes);
-    send_frame(netlink::FrameType::Window, netlink::Chan::Control, 0, 0, p, sizeof p);
+    netlink::put_u16(p, window_bytes_);
+    // Called from the decoder, so this must not poll. A full FIFO is retried
+    // from poll() after the master has clocked bytes out.
+    if (!send_frame(netlink::FrameType::Window, netlink::Chan::Control, 0, 0, p, sizeof p)) {
+        return false;
+    }
+    window_pending_ = false;
+    return true;
 }
 
 void NetLink::send_pong(uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept
@@ -444,7 +465,6 @@ bool NetLink::wait_tx_credit(uint16_t bytes) noexcept
         poll();
         pump_once();
         if (ticks() - start >= 500u) return false;
-        kernel::rtos::sleep_ms(2);
     }
     return true;
 }
@@ -457,10 +477,19 @@ bool NetLink::send_data(const uint8_t* frame, uint32_t len) noexcept
         return false;
     }
     tx_credit_ = static_cast<uint16_t>(tx_credit_ - len);
-    if (!send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, 0,
-                    frame, static_cast<uint16_t>(len))) {
-        ++fifo_drops_;
-        return false;
+    // The slave TX FIFO can be full while the master is still clocking earlier
+    // frames. Wait for space instead of dropping the Ethernet frame: lwIP treats
+    // that drop as a hard link error and the HTTP sender closes the socket.
+    const uint32_t fifo_start = ticks();
+    while (!send_frame(netlink::FrameType::Data, netlink::Chan::Data, 0, 0,
+                       frame, static_cast<uint16_t>(len))) {
+        if (!ready_ || ticks() - fifo_start >= 500u) {
+            tx_credit_ = static_cast<uint16_t>(tx_credit_ + len);
+            ++fifo_drops_;
+            return false;
+        }
+        poll();
+        pump_once();
     }
     return true;
 }

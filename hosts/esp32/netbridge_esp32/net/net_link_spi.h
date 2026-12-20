@@ -56,7 +56,7 @@ public:
 private:
     static constexpr int    kSlots = 4;
     static constexpr size_t kChunk = 1024;
-    static constexpr size_t kRing  = 8192;
+    static constexpr size_t kRing  = 16384;
     static constexpr size_t kMask  = kRing - 1;
 
     static void task_entry(void* arg) noexcept;

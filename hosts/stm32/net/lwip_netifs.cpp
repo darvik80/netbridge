@@ -3,6 +3,7 @@
 #include "log.h"
 #include "lwip/etharp.h"
 #include "lwip/pbuf.h"
+#include "net/lwip_net_driver.h"
 
 namespace net {
 
@@ -19,7 +20,12 @@ err_t wifi_linkoutput(struct netif* nif, struct pbuf* p) noexcept
     if (!wl || !wl->link || !wl->link->ready()) return ERR_IF;
     // LWIP_NETIF_TX_SINGLE_PBUF=1: p is one contiguous buffer.
     if (p->len != p->tot_len) return ERR_BUF;
-    if (!wl->link->send_data(static_cast<const uint8_t*>(p->payload), p->len)) {
+    // send_data() polls the link. Data frames that arrive during that poll
+    // must not enter lwIP until this transmit has returned.
+    lwip_driver().begin_link_tx();
+    const bool sent = wl->link->send_data(static_cast<const uint8_t*>(p->payload), p->len);
+    lwip_driver().end_link_tx();
+    if (!sent) {
         static uint32_t hits = 0;
         if ((++hits & 0x1Fu) == 1u) {
             LOG_WARN("net", "linkout refused len %u: ready %u credit %u, drops %lu/%lu",

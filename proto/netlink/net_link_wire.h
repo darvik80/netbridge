@@ -56,7 +56,7 @@
 /** @brief Boot rate; the host raises it after the handshake. */
 #define NB_DEFAULT_BAUD 115200u
 /** @brief Credit the host grants the bridge. */
-#define NB_RX_WINDOW_BYTES 4096u
+#define NB_RX_WINDOW_BYTES 8192u
 
 /** @brief Frame kind. */
 enum nb_frame_type {

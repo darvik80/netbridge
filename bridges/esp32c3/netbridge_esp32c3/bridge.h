@@ -60,7 +60,8 @@ private:
 #endif
         ;
 
-    static constexpr int kPoolFrames = 8;
+    // ACK bursts during a long HTTP send must not overflow this queue.
+    static constexpr int kPoolFrames = 24;
     static constexpr uint16_t kMaxBridgeFrame = 1520;
     static constexpr size_t kLogTextMax = 120;
 
@@ -74,6 +75,9 @@ private:
     static void s_rx_hook(void* ctx) noexcept;
 
     void pump_links() noexcept;
+    /** @brief Retry Wi-Fi frames the driver refused. false while any are still held. */
+    bool flush_wifi_pending() noexcept;
+    bool hold_wifi_frame(const uint8_t* p, uint16_t len) noexcept;
     void drain_wifi_rx() noexcept;
     void poll_wifi(uint32_t now) noexcept;
     void timers(uint32_t now) noexcept;
@@ -175,6 +179,11 @@ private:
     const esp_partition_t* ota_part_ = nullptr;
     uint32_t              ota_size_ = 0;
     uint32_t              ota_written_ = 0;
+    // One credit window of MSS frames, plus the SPI bytes already clocked.
+    static constexpr uint8_t kWifiHold = 12;
+    uint8_t               wifi_hold_[kWifiHold][kMaxBridgeFrame]{};
+    uint16_t              wifi_hold_len_[kWifiHold]{};
+    uint8_t               wifi_hold_n_ = 0;
     uint8_t               ota_sha_expected_[32] = {};
     mbedtls_sha256_context ota_sha_{};
 

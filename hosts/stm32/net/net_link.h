@@ -230,6 +230,7 @@ private:
                     uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept;
     void send_hello() noexcept;
     void send_window(uint16_t bytes) noexcept;
+    bool flush_window() noexcept;
     void send_pong(uint16_t req_id, const uint8_t* payload, uint16_t len) noexcept;
 
     netlink::Status request(netlink::CtrlOp op, const uint8_t* payload, uint16_t len) noexcept;
@@ -278,6 +279,8 @@ private:
 
     uint16_t               tx_credit_ = netlink::kRxWindowBytes;  ///< Bytes the C3 lets us send.
     uint16_t               rx_outstanding_ = netlink::kRxWindowBytes;
+    uint16_t               window_bytes_ = netlink::kRxWindowBytes;
+    bool                   window_pending_ = false;
     uint32_t               credit_drops_ = 0;
     uint32_t               fifo_drops_ = 0;
 

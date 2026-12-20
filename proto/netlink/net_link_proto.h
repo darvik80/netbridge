@@ -57,7 +57,7 @@ constexpr bool is_link_baud(uint32_t rate) noexcept
         if (rate == kBaudLadder[i]) return true;
     return false;
 }
-constexpr uint32_t kRxWindowBytes   = 4096u;  ///< Credit the STM32 grants the C3.
+constexpr uint32_t kRxWindowBytes   = 8192u;  ///< Credit each side grants the peer.
 
 /** @brief Frame kind. */
 enum class FrameType : uint8_t {
